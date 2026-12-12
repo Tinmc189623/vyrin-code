@@ -17,6 +17,7 @@ from .extended import (
 )
 from .filesystem import EditFileTool, ListDirectoryTool, ReadFileTool, ReadFilesTool, WriteFileTool
 from .git_tools import GitStatusTool
+from .memory import DeleteMemoryTool, ListMemoryTool, ReadMemoryTool, WriteMemoryTool
 from .search import GlobFilesTool, SearchTextTool
 from .shell import KillShellTool, ListBackgroundTool, RunShellTool
 from .skills import CreateSkillTool, ListSkillsTool, ReadSkillTool
@@ -52,6 +53,10 @@ def build_registry(ctx: ToolContext) -> ToolRegistry:
         HttpFetchTool(),
         EnvInfoTool(),
         DiffFilesTool(),
+        ListMemoryTool(),
+        ReadMemoryTool(),
+        WriteMemoryTool(),
+        DeleteMemoryTool(),
     ):
         registry.register(tool)
     return registry

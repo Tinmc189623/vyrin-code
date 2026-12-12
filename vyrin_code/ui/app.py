@@ -132,14 +132,31 @@ class TextualUI:
         return self._app.query_one("#stream-preview", Static)
 
     def show_welcome(self) -> None:
-        """写启动横幅：品牌名、模型与工作目录。"""
+        """写启动横幅：品牌标题、模型与工作目录分块渲染，底部给一行操作提示。"""
         transcript = self._transcript()
+
+        title = Text()
+        title.append("Vyrin Code", style=f"bold {theme.ACCENT}")
+        title.append("  终端编码助手", style=theme.DIM)
+        transcript.write(title)
+
+        model_line = Text()
+        model_line.append("模型", style=theme.DIM)
+        model_line.append(f"  {self._app.config.protocol.model}", style=theme.SUCCESS)
+        transcript.write(model_line)
+
+        dir_line = Text()
+        dir_line.append("目录", style=theme.DIM)
+        dir_line.append(f"  {self._app.config.session.workdir}", style=theme.DIM)
+        transcript.write(dir_line)
+
         transcript.write(
-            f"[bold {theme.ACCENT}]Vyrin Code[/bold {theme.ACCENT}]"
-            f"  [dim]终端编码助手[/dim]\n"
-            f"[dim]模型[/dim]  {self._app.config.protocol.model}\n"
-            f"[dim]目录[/dim]  {self._app.config.session.workdir}"
+            Text(
+                "输入 /help 查看斜杠命令；右键转录区打开菜单；按住 Shift 再左键拖选可复制终端文字。",
+                style=theme.SUBTLE,
+            )
         )
+        transcript.write("")
 
     async def stream_token(self, piece: str) -> None:
         """流式接收模型片段：累积缓冲并刷新底部预览；整轮结束后整块重渲染 Markdown。"""
@@ -228,23 +245,35 @@ class TextualUI:
 
     # ---- 清单类命令（先写入转录区，后续打磨排版）----
     def show_help(self) -> None:
-        """斜杠命令清单。"""
-        self._transcript().write(
-            Text(
-                "/help 帮助  ·  /tools 工具  ·  /skills 技能  ·  "
-                "/model <名> 切模型  ·  /clear 清空历史  ·  "
-                "/new 新会话  ·  /export 导出 Markdown  ·  "
-                "/resume 恢复会话  ·  /delete <ID> 删除会话  ·  "
-                "/compact 压缩历史  ·  /exit 退出"
-            )
-        )
+        """斜杠命令清单：命令名强调色，说明走次级色，逐行对齐。"""
+        rows = [
+            ("/help", "显示本帮助"),
+            ("/tools", "列出当前可用工具"),
+            ("/skills", "列出当前可用技能"),
+            ("/resume", "从历史会话恢复"),
+            ("/delete <ID>", "删除指定会话"),
+            ("/model <名称>", "切换对话模型"),
+            ("/clear", "清空会话历史"),
+            ("/new", "开启新会话"),
+            ("/export", "导出 Markdown"),
+            ("/stats", "查看会话统计"),
+            ("/compact [重点]", "摘要压缩历史"),
+            ("/exit", "退出 Vyrin Code"),
+        ]
+        body = Text()
+        for cmd, desc in rows:
+            body.append(cmd, style=f"bold {theme.ACCENT}")
+            body.append(f"  {desc}\n", style=theme.DIM)
+        self._transcript().write(body)
 
     def list_tools(self, registry: ToolRegistry) -> None:
-        """列出全部已注册工具名与描述。"""
-        lines = ["可用工具"]
+        """列出全部已注册工具名与描述：工具名强调色，描述次级色。"""
+        body = Text("可用工具", style=f"bold {theme.ACCENT}")
+        body.append("\n")
         for tool in sorted(registry.all_tools(), key=lambda t: t.name):
-            lines.append(f"- {tool.name}：{tool.description}")
-        self._transcript().write(Text("\n".join(lines)))
+            body.append(tool.name, style=f"bold {theme.ACCENT}")
+            body.append(f"  {tool.description}\n", style=theme.DIM)
+        self._transcript().write(body)
 
     def render_stats(self, text: str) -> None:
         """渲染会话统计文本到转录区。"""
@@ -258,10 +287,13 @@ class TextualUI:
         if not skills:
             self.notify("当前未发现可用技能。")
             return
-        lines = ["可用技能"]
+        body = Text("可用技能", style=f"bold {theme.ACCENT}")
+        body.append("\n")
         for skill in skills:
-            lines.append(f"- {skill.name} [{skill.source}]：{skill.description or '（无简介）'}")
-        self._transcript().write(Text("\n".join(lines)))
+            body.append(skill.name, style=f"bold {theme.ACCENT}")
+            body.append(f" [{skill.source}]", style=theme.SUBTLE)
+            body.append(f"  {skill.description or '（无简介）'}\n", style=theme.DIM)
+        self._transcript().write(body)
 
 
 class VyrinApp(App[None]):

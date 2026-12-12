@@ -67,9 +67,12 @@ class TranscriptLog(RichLog):
         self.write("")
 
     def write_user(self, text: str) -> None:
-        """渲染一条用户消息：仅正文与轻量提示符，不标注角色称呼。"""
+        """渲染一条用户消息：强调色提示符加正文，不标注角色称呼。"""
         self.write_blank()
-        self.write(Text(f"› {text}"))
+        body = Text()
+        body.append("› ", style=f"bold {theme.ACCENT}")
+        body.append(text, style=theme.TEXT)
+        self.write(body)
 
     def write_assistant(self, text: str) -> None:
         """渲染助手回复正文，按 Markdown 解析标题、列表、代码块与行内码。"""
@@ -82,12 +85,13 @@ class TranscriptLog(RichLog):
         self.write(Padding(renderable, (0, 0, 0, left)))
 
     def write_tool_call(self, call: ToolCall) -> None:
-        """渲染一次工具调用：图标 + 加粗工具名 + 次级色参数预览。"""
+        """渲染一次工具调用：图标 + 加粗工具名 + 次级色参数预览，参数整体缩进一级。"""
         args = _args_preview(call.arguments)
-        self.write(
-            f"🔧 [bold {theme.ACCENT}]{call.name}[/bold {theme.ACCENT}]\n"
-            f"[{theme.DIM}]{args}[/{theme.DIM}]"
-        )
+        body = Text()
+        body.append("🔧 ", style=theme.ACCENT)
+        body.append(call.name, style=f"bold {theme.ACCENT}")
+        body.append("\n  " + args.replace("\n", "\n  "), style=theme.DIM)
+        self.write(body)
 
     def write_tool_result(self, output: str) -> None:
         """渲染工具返回；错误/拒绝结果标红，正常结果用次级色，超长折叠。"""
@@ -101,15 +105,15 @@ class TranscriptLog(RichLog):
             ("[权限拒绝]", "[工具错误]", "[工具异常]", "[错误]", "[MCP")
         )
         color = theme.ERROR if is_error else theme.DIM
-        self.write(f"[{color}]{shown}[/{color}]")
+        self.write(Text(shown, style=color))
 
     def write_notice(self, text: str) -> None:
         """渲染普通通知（黄色）。"""
-        self.write(f"[{theme.WARNING}]ℹ {text}[/{theme.WARNING}]")
+        self.write(Text("ℹ " + text, style=theme.WARNING))
 
     def write_error(self, text: str) -> None:
         """渲染错误提示（红色）。"""
-        self.write(f"[{theme.ERROR}]✖ {text}[/{theme.ERROR}]")
+        self.write(Text("✖ " + text, style=theme.ERROR))
 
 
 class StatusBar(Horizontal):
@@ -126,16 +130,16 @@ class StatusBar(Horizontal):
         yield LoadingIndicator(id="status-spinner")
 
     def render_status(self, model: str, workdir: str, branch: str, mode: str, session_id: str = "") -> None:
-        """刷新状态行文案；分支缺失回退非仓库标记，会话 ID 取短码展示。"""
+        """刷新状态行文案；模型加粗强调，目录/分支/权限/会话走次级色，分支缺失回退非仓库。"""
         branch_text = branch or "无仓库"
         session_text = f" · 会话 {session_id[:8]}" if session_id else ""
-        self.query_one("#status-text", Static).update(
-            f"[{theme.ACCENT}]{model}[/{theme.ACCENT}]"
-            f" · {workdir}"
-            f" · 分支 {branch_text}"
-            f" · 权限 {mode}"
-            f"{session_text}"
+        body = Text()
+        body.append(model, style=f"bold {theme.ACCENT}")
+        body.append(
+            f" · {workdir} · 分支 {branch_text} · 权限 {mode}{session_text}",
+            style=theme.DIM,
         )
+        self.query_one("#status-text", Static).update(body)
 
     def set_working(self, flag: bool) -> None:
         """显示或隐藏工作态转圈指示。"""
@@ -240,6 +244,17 @@ class PermissionPanel(FloatingPanel):
     def _deny(self) -> None:
         """拒绝本次操作：关闭面板并回传 deny。"""
         self.dismiss_result("deny")
+
+    def on_key(self, event: Key) -> None:
+        """Esc 取消；数字 1/2/3 直接选对应审批项，不必鼠标点按钮。"""
+        if event.key == "escape":
+            self.dismiss_result(None)
+        elif event.key in ("1", "numpad1"):
+            self.dismiss_result("once")
+        elif event.key in ("2", "numpad2"):
+            self.dismiss_result("session")
+        elif event.key in ("3", "numpad3"):
+            self.dismiss_result("deny")
 
 
 class SessionPickerPanel(FloatingPanel):

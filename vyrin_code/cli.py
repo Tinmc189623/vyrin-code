@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
@@ -19,15 +20,17 @@ app = typer.Typer(
     add_completion=False,
 )
 
+# 已注册的子命令名，用于判断命令行是否带了子命令
+_KNOWN_COMMANDS = {"repl", "version", "config"}
 
-@app.command()
-def repl(
-    model: str = typer.Option(default=None, help="覆盖默认模型名"),
-    workdir: str = typer.Option(default=None, help="覆盖工作目录"),
-    provider: str = typer.Option(default=None, help="覆盖协议提供商：openai / anthropic / ollama / piyanxiang"),
-    debug: bool = typer.Option(default=False, help="开启 DEBUG 级别日志"),
+
+def _run_repl(
+    model: str | None = None,
+    workdir: str | None = None,
+    provider: str | None = None,
+    debug: bool = False,
 ) -> None:
-    """启动 Vyrin Code 交互式 REPL。"""
+    """装配配置并启动交互式 REPL；供 repl 子命令与默认入口复用。"""
     config = load_config()
     if model:
         config.protocol.model = model
@@ -58,6 +61,27 @@ def repl(
         VyrinApp(config).run()
     except KeyboardInterrupt:
         logger.info("用户中断，退出")
+
+
+@app.command()
+def repl(
+    model: str = typer.Option(default=None, help="覆盖默认模型名"),
+    workdir: str = typer.Option(default=None, help="覆盖工作目录"),
+    provider: str = typer.Option(default=None, help="覆盖协议提供商：openai / anthropic / ollama / piyanxiang"),
+    debug: bool = typer.Option(default=False, help="开启 DEBUG 级别日志"),
+) -> None:
+    """启动 Vyrin Code 交互式 REPL。"""
+    _run_repl(model=model, workdir=workdir, provider=provider, debug=debug)
+
+
+def main() -> None:
+    """脚本入口：无子命令时直接进入 REPL，带子命令则交给 typer 解析。"""
+    argv = sys.argv[1:]
+    for arg in argv:
+        if arg in _KNOWN_COMMANDS or not arg.startswith("-"):
+            app()
+            return
+    _run_repl()
 
 
 @app.command()
@@ -105,4 +129,4 @@ def config() -> None:
 
 
 if __name__ == "__main__":
-    app()
+    main()

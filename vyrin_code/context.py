@@ -1,4 +1,4 @@
-"""项目本地指令文档加载：启动会话时把工作目录下的约定文档并入系统上下文。"""
+"""指令文档加载：启动会话时把全局与工作目录下的约定文档并入系统上下文。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from loguru import logger
 
 # 按顺序查找的项目指令文档名；命中存在的文件就读入
 DOC_NAMES = ("AGENTS.md", "AGENT.md", "VYRIN.md")
+# 用户全局指令文档名，固定放在配置目录（~/.vyrin）下
+GLOBAL_DOC_NAME = "VYRIN.md"
 
 
 def _read_doc(path: Path) -> str | None:
@@ -17,8 +19,16 @@ def _read_doc(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError) as exc:
-        logger.warning("项目文档读取失败 {}：{}", path.name, exc)
+        logger.warning("指令文档读取失败 {}：{}", path.name, exc)
         return None
+
+
+def load_global_docs(config_dir: Path) -> str:
+    """读取用户全局指令文档；缺失或读取失败返回空串，不打断会话启动。"""
+    body = _read_doc(config_dir / GLOBAL_DOC_NAME)
+    if body:
+        return f"## 全局指令文档（{GLOBAL_DOC_NAME}）\n{body}"
+    return ""
 
 
 def load_project_docs(workdir: Path) -> str:

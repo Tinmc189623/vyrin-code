@@ -6,10 +6,11 @@
 
 - 流式输出模型回复，解析 OpenAI Chat Completions、Anthropic Messages、Ollama `/api/chat` 与 Piyanxiang Message V1.2 XML 四套协议，提取 token 用量
 - Agent 循环：文本回复 → 工具调用 → 结果回灌，最多可配轮数
-- 启动自动载入工作目录下的 `AGENTS.md`、`AGENT.md`、`VYRIN.md` 项目指令文档，并入系统上下文
+- 启动自动载入全局指令文档 `~/.vyrin/VYRIN.md`，以及工作目录下的 `AGENTS.md`、`AGENT.md`、`VYRIN.md` 项目指令文档，并入系统上下文
 - 系统提示注入完整现场信息：公历日期、星期、本地时刻、农历干支生肖月日、当前/上一/下一节气及相距天数、操作系统、主机名、Python 运行时与工作目录；农历与节气由 `lunar-python` 天文历计算，缺库时回退内置节气表
 - 分层上下文压缩：工具输出限额折叠、旧结果微压缩（保留首行要点）、轻量裁剪、思考块清理；历史预算扣除输出预留与安全余量，前几步后仍超阈值才自动摘要，摘要可跨轮累积并入，支持 `/compact` 带聚焦指令
 - 工具调用权限层：五种审批模式、放行/拒绝名单、写操作目录范围与保护路径；需审批的动作可交互确认本次或会话内放行
+- 项目记忆：按工作目录分组存放到 `~/.vyrin/projects/<slug>/memory/`，启动会话把全部记忆条目并入系统上下文；配套写 / 列 / 读 / 删记忆工具
 - 技能子系统：扫描用户级与项目级技能目录，解析 `SKILL.md` 元数据；模型可按需读取技能正文，也可按模板创建新技能
 - MCP 接入：按配置握手 stdio 子进程或 Streamable HTTP server，发现 tools、resources、prompts 三类原语并桥接成可调用入口，资源按 URI 读取、提示模板按名称与参数获取
 - Piyanxiang 传输通道：HTTP/2 请求-响应、SSE 单向分片流、WebSocket 全双工帧、gRPC 一元与双向流、WebRTC DataChannel；WebSocket / gRPC / WebRTC 为可选 extras，未装对应库时仅在选用该通道时报错
@@ -167,7 +168,7 @@ vyrin_code/
 ├── cli.py              # typer 入口与 REPL 循环
 ├── config.py           # pydantic-settings 配置
 ├── exceptions.py       # 异常层级
-├── context.py          # 项目指令文档加载
+├── context.py          # 全局与项目指令文档加载
 ├── llm/client.py       # HTTPX 异步流式客户端
 ├── llm/types.py        # 跨协议共享的调用与结果结构
 ├── llm/piyanxiang.py   # Piyanxiang Message V1.2 XML 报文构造与解析
@@ -177,6 +178,7 @@ vyrin_code/
 ├── agent/permissions.py # 工具调用权限决策层
 ├── session_store.py    # 会话 ID 分配、SQLite 历史落盘 / 恢复
 ├── skills/             # 技能发现、读取与创建
+├── memory/             # 项目记忆条目存储、加载与读写
 ├── mcp/                # MCP 连接、发现与桥接调用
 ├── tools/              # 工具基类、注册表与内置工具
 ├── ui/

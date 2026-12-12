@@ -29,7 +29,7 @@ Screen {
     height: 1fr;
     background: $background;
     color: $text;
-    padding: 0 1;
+    padding: 1 1;
     scrollbar-color: $subtle;
     scrollbar-size-vertical: 1;
 }
@@ -62,10 +62,17 @@ Screen {
     border: round $subtle;
     background: $panel;
     color: $text;
+    padding: 0 1;
 }
 
 #prompt-input:focus {
     border: round $accent;
+}
+
+/* 用户消息前缀：强调色加粗 */
+.user-prefix {
+    color: $accent;
+    text-style: bold;
 }
 
 .tool-call {
@@ -93,10 +100,14 @@ Screen {
     color: $error;
 }
 
+.success {
+    color: $success;
+}
+
 /* 右键菜单：面板容器落到右键坐标 */
 .menu-panel #menu-box {
     position: absolute;
-    width: 24;
+    width: 26;
     height: auto;
     background: $panel;
     border: round $permission;

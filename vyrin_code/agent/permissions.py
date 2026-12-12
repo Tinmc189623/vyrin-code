@@ -20,11 +20,12 @@ READONLY_TOOLS = {
     "read_file", "read_files", "list_directory", "glob_files", "search_text",
     "git_status", "file_tree", "code_stats", "git_log", "git_branch", "env_info",
     "project_overview", "diff_files", "list_skills", "read_skill", "list_background",
+    "list_memory", "read_memory",
 }
 # 文件写入工具：受目录范围与保护路径约束
 WRITE_TOOLS = {
     "write_file", "edit_file", "create_directory", "move_path", "copy_path",
-    "delete_path", "create_skill",
+    "delete_path", "create_skill", "write_memory", "delete_memory",
 }
 # 执行类工具：默认模式下需要审批
 EXEC_TOOLS = {"run_shell", "http_fetch", "kill_shell"}

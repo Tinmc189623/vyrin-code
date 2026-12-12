@@ -10,8 +10,9 @@ import orjson
 from loguru import logger
 
 from ..config import AppConfig
-from ..context import load_project_docs
+from ..context import load_global_docs, load_project_docs
 from ..llm.client import ChatResult, LLMClient, ToolCall
+from ..memory import load_memory
 from ..skills import Skill, discover
 from ..tools.base import ToolRegistry
 from ..ui.renderer import TerminalUI, MAX_RAW_TITLE_LEN
@@ -80,9 +81,15 @@ class AgentSession:
         self._permission_lock = asyncio.Lock()
         system_content = config.system_prompt()
         system_content = f"{system_content}\n\n{_tools_block(self.registry)}"
+        global_docs = load_global_docs(config.config_dir)
+        if global_docs:
+            system_content = f"{system_content}\n\n{global_docs}"
         project_docs = load_project_docs(config.session.workdir)
         if project_docs:
             system_content = f"{system_content}\n\n{project_docs}"
+        project_memory = load_memory(config)
+        if project_memory:
+            system_content = f"{system_content}\n\n{project_memory}"
         skills = discover(config)
         if skills:
             system_content = f"{system_content}\n\n{_skills_block(skills)}"
