@@ -1,0 +1,48 @@
+[project]
+name = "vyrin-code"
+version = "0.1.2"
+description = "终端里的开源 Agentic 编码助手：HTTPX 流式对话 + 工具调用循环"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "nexlyh", email = "admin@nexlyh.com" }]
+license = "Apache-2.0"
+dependencies = [
+    "httpx[http2]>=0.27.0",
+    "orjson>=3.10.0",
+    "rich>=13.7.0",
+    "prompt-toolkit>=3.0.3",
+    "typer>=0.12.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "python-dotenv>=1.0.0",
+    "aiofiles>=23.2.0",
+    "GitPython>=3.1.43",
+    "tenacity>=8.3.0",
+    "loguru>=0.7.2",
+    "platformdirs>=4.2.0",
+    "tiktoken>=0.7.0",
+    "pathspec>=0.12.1",
+    "packaging>=24.0",
+    "pyyaml>=6.0.4",
+    "pylatexenc>=2.11",
+    "lunar-python>=1.5.0",
+]
+
+[project.optional-dependencies]
+websocket = ["websockets>=12.0"]
+grpc = ["grpcio>=1.62.0"]
+webrtc = ["aiortc>=1.6.0"]
+
+[project.scripts]
+vyrin-code = "vyrin_code.cli:app"
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["vyrin_code*"]

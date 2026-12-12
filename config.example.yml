@@ -1,0 +1,144 @@
+# 复制到 ~/.vyrin/config.yml 后填写，字段名与下方一致。
+# 优先级：环境变量 VYRIN_CODE_* > 项目 .env > 本配置文件 > 默认值。
+
+# 协议与接口连接
+protocol:
+  # openai（Chat Completions 兼容）、anthropic（Messages API）、ollama（原生 /api/chat）或 piyanxiang（Piyanxiang Message V1.2 XML）
+  provider: openai
+
+  # 完整接口地址（含请求路径），客户端不补 /chat/completions、/v1/messages、/api/chat 或 /v1/pyxml/
+  # openai 云端:    https://api.openai.com/v1/chat/completions
+  # anthropic:     https://api.anthropic.com/v1/messages
+  # ollama 原生:   http://localhost:11434/api/chat
+  # piyanxiang:     http://<主机>:<端口>/v1/pyxml/
+  # 局域网兼容端点: http://<主机>:<端口>/v1/chat/completions（vLLM / LM Studio / Ollama /v1 等）
+  base_url: https://api.openai.com/v1/chat/completions
+
+  # 接口密钥；本地 Ollama 与无鉴权局域网端点可留空
+  api_key: sk-xxxxxxxxxxxxxxxx
+
+  # 默认模型名（anthropic 填 claude 系列；ollama 填本地已拉取的模型名）
+  model: gpt-4o-mini
+
+  # Piyanxiang 传输通道：http2（请求-响应）/ sse（单向分片流）/ websocket（全双工帧）/ grpc（一元与双向流）/ webrtc（DataChannel）
+  # websocket / grpc / webrtc 为可选 extras，分别对应 uv extra websocket / grpc / webrtc
+  channel: http2
+
+# 生成参数与 Agent 循环限制
+generation:
+  # 单次回复最大生成 token
+  max_tokens: 4096
+
+  # Agent 循环最大轮数（防止工具调用死循环）
+  max_rounds: 20
+
+  # HTTP 超时（秒）
+  timeout: 120
+
+  # 模型标称上下文窗口；裁剪历史时的绝对上限，可填 token 数或档位 128K / 256K / 512K / 1M …
+  context_window: 1M
+
+  # 达到该占用 token 数即触发分层压缩；留空按可用历史预算 × compact_threshold 计算
+  # compact_at_tokens: 120000
+
+  # 采样温度 0.0~2.0，留空由模型服务默认
+  # temperature: 1.0
+
+  # 核采样概率 0.0~1.0，留空由模型服务默认
+  # top_p: 1.0
+
+  # Anthropic / Ollama 专用：候选词截断数，留空不传
+  # top_k: 40
+
+  # 遇到即停止生成的字符串序列
+  # stop_sequences:
+  #   - "```"
+
+  # 思考开关：是否开启思考；留空跟随服务端默认，false 时不下发思考开关
+  # thinking_enabled: true
+
+  # 思考强度：low / medium / high / xhigh / max；openai 兼容映射 reasoning_effort，anthropic 映射思考预算，piyanxiang 下发 reasoning_effort
+  # thinking_effort: medium
+
+  # Anthropic 专用思考预算 token；openai / ollama / piyanxiang 忽略
+  # thinking_budget: 16384
+
+  # 单条工具输出字符上限，超出后折叠为占位；豁免工具保留完整结果
+  # tool_output_limit: 4000
+
+  # 压缩时受保护的最近完整轮数，其工具结果不折叠
+  # keep_recent_rounds: 3
+
+  # 保留的思考块数量，其余思考块移除
+  # keep_thinking_blocks: 1
+
+  # compact_at_tokens 留空时，按窗口的该比例触发自动摘要压缩
+  # compact_threshold: 0.9
+
+  # 摘要生成的 token 上限
+  # max_summary_tokens: 1024
+
+  # 为模型输出预留的 token；留 0 按 max_tokens 计，避免历史挤占输出预算
+  # reserved_output_tokens: 0
+  # token 估算误差安全余量，吸收服务端附加报文与计数偏差
+  # context_safety_margin: 256
+  # 扣除输出预留与余量后，可用于历史消息的比例
+  # context_safety_factor: 0.92
+
+# 会话工作目录
+session:
+  # 留空则使用启动命令时的当前目录
+  # workdir: D:\Projects\demo
+
+# 工具调用权限
+permission:
+  # 权限模式：
+  #   manual        写操作与执行命令前询问，只读工具放行（默认）
+  #   accept_edits  目录内文件编辑自动放行，执行命令仍询问
+  #   plan          仅允许只读操作，写与执行一律拒绝
+  #   auto          需审批的操作交模型复核，按风险分级：低风险放行，中风险转人工，高风险拒绝，模糊转人工
+  #   bypass        跳过权限检查（高危，谨慎使用）
+  mode: manual
+
+  # 除工作目录外允许读写的目录
+  # additional_dirs:
+  #   - D:\Projects\shared
+
+  # 自动放行的工具名（跳过询问）
+  # allow_tools:
+  #   - git_status
+
+  # 硬拒绝的工具名（直接拦截，不询问）
+  # deny_tools:
+  #   - run_shell
+
+  # 禁止写入的路径 glob 模式，相对工作目录与绝对路径都参与匹配
+  # protected_paths:
+  #   - "**/.git/**"
+  #   - "**/*.env"
+
+# 技能目录扫描：每个技能是一个含 SKILL.md 的目录，顶部 --- 写 name/description
+skills:
+  # 是否扫描工作目录下的项目级 .skills/
+  include_project: true
+  # 额外追加的技能根目录
+  # extra_dirs:
+  #   - D:\Projects\skills
+
+# MCP server 接入：启动时握手并发现其工具，桥接成内置工具调用
+mcp:
+  enabled: true
+  servers:
+    # stdio 本地子进程示例
+    - name: filesystem
+      enabled: true
+      transport: stdio
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+      env: {}
+    # Streamable HTTP 远程示例
+    # - name: weather
+    #   enabled: true
+    #   transport: http
+    #   url: http://127.0.0.1:8080/mcp
+    #   headers: {}

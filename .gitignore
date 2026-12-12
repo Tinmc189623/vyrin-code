@@ -1,0 +1,24 @@
+# 虚拟环境
+.venv/
+venv/
+
+# Python 构建产物
+*.egg-info/
+build/
+dist/
+__pycache__/
+*.py[cod]
+*.egg
+
+# 本地环境变量（.env.example 保留入库）
+.env
+.env.local
+
+# 日志
+*.log
+
+# 报文良构校验失败时的临时落盘
+_tmp_envelope.xml
+_tmp_piyan_response.xml
+_tmp_piyan_sse.txt
+_tmp_*
