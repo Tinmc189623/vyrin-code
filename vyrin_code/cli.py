@@ -1,21 +1,15 @@
-"""命令行入口：typer 装配依赖，启动交互式 REPL。"""
+"""命令行入口：typer 装配依赖，启动 Textual 交互式 REPL。"""
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import typer
 from loguru import logger
 
-from .agent.loop import AgentSession
 from .config import AppConfig, load_config
-from .exceptions import ConfigError, LLMRequestError
-from .llm.client import LLMClient
-from .mcp import McpManager
-from .tools.base import ToolContext
-from .tools import build_registry
-from .ui.renderer import TerminalUI
+from .exceptions import ConfigError
+from .ui.app import VyrinApp
 from .utils.logging import setup_logging
 from . import __version__
 
@@ -24,82 +18,6 @@ app = typer.Typer(
     help="终端 Agentic 编码助手：HTTPX 流式对话 + 工具调用循环。",
     add_completion=False,
 )
-
-
-async def run_repl(config: AppConfig) -> None:
-    """启动交互式会话循环，解析斜杠命令并调度 Agent。"""
-    context = ToolContext(config)
-    registry = build_registry(context)
-    mcp = McpManager(config, registry)
-    await mcp.discover_and_register()
-    mcp_context = mcp.mcp_summary()
-    client = LLMClient(config)
-    ui = TerminalUI(config)
-    session = AgentSession(config, registry, client, ui, mcp_context=mcp_context)
-
-    ui.show_welcome()
-
-    try:
-        while True:
-            try:
-                text = await ui.prompt_user()
-            except (KeyboardInterrupt, EOFError):
-                break
-
-            text = text.strip()
-            if not text:
-                continue
-
-            # ---- 斜杠命令 ----
-            if text in ("/exit", "/quit", "/q"):
-                break
-            if text == "/clear":
-                session.clear()
-                ui.notify("会话历史已清空")
-                continue
-            if text == "/compact" or text.startswith("/compact "):
-                parts = text.split(maxsplit=1)
-                focus = parts[1].strip() if len(parts) > 1 else None
-                try:
-                    count = await session.compact(focus)
-                    ui.notify(f"已压缩会话历史，当前 {count} 条消息")
-                except LLMRequestError as exc:
-                    ui.error(f"摘要压缩失败：[{exc.status_code}] {exc.detail[:200]}")
-                continue
-            if text == "/help":
-                ui.show_help()
-                continue
-            if text == "/tools":
-                ui.list_tools(registry)
-                continue
-            if text == "/skills":
-                await ui.list_skills()
-                continue
-            if text.startswith("/model"):
-                parts = text.split(maxsplit=1)
-                if len(parts) < 2 or not parts[1].strip():
-                    ui.warn("用法：/model <模型名>")
-                    continue
-                config.protocol.model = parts[1].strip()
-                ui.notify(f"模型已切换为 {config.protocol.model}")
-                continue
-            if text.startswith("/"):
-                ui.warn(f"未知命令：{text}")
-                continue
-
-            # ---- 普通对话，进入 Agent 循环 ----
-            try:
-                await session.submit(text)
-            except LLMRequestError as exc:
-                ui.error(f"接口请求失败：[{exc.status_code}] {exc.detail[:200]}")
-            except ConfigError as exc:
-                ui.error(str(exc))
-                break
-            except Exception as exc:  # 顶层兜底，记录后回到输入态
-                logger.exception("会话未捕获异常")
-                ui.error(f"运行异常：{type(exc).__name__}: {exc}")
-    finally:
-        await mcp.close()
 
 
 @app.command()
@@ -127,6 +45,9 @@ def repl(
         config.protocol.provider = normalized
 
     setup_logging(config.log_dir, debug=debug)
+    mismatch = config.protocol.protocol_mismatch()
+    if mismatch:
+        logger.warning(mismatch)
     try:
         config.require_api_key()
     except ConfigError as exc:
@@ -134,9 +55,9 @@ def repl(
         raise typer.Exit(code=1) from exc
 
     try:
-        asyncio.run(run_repl(config))
+        VyrinApp(config).run()
     except KeyboardInterrupt:
-        logger.info("收到中断信号，退出")
+        logger.info("用户中断，退出")
 
 
 @app.command()

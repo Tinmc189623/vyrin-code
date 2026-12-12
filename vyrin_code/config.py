@@ -129,6 +129,29 @@ class ProtocolConfig(BaseSettings):
         """去掉根地址末尾斜杠，避免拼接出双斜杠路径。"""
         return value.rstrip("/")
 
+    def protocol_mismatch(self) -> str | None:
+        """启发式判断 provider 与 base_url 协议特征是否明显错配；匹配返回 None。
+
+        端点路径含 /pyxml/ 是 Piyanxiang SOAP XML 服务端的强特征；若此时 provider
+        仍是 openai / anthropic / ollama，客户端会按 JSON 发报文，服务端按 XML 解析失败，
+        回 XML_PARSE_FAILED。反向同理：provider 选了 piyanxiang，地址却是 OpenAI 兼容路径。
+        """
+        url = self.base_url.lower()
+        if "pyxml" in url and self.provider != "piyanxiang":
+            return (
+                "base_url 指向 Piyanxiang XML 端点（路径含 /pyxml/），"
+                f"但 provider 为 {self.provider}；请把 provider 改为 piyanxiang，"
+                "否则会以 JSON 报文打到 XML 服务端并报 XML_PARSE_FAILED。"
+            )
+        if self.provider == "piyanxiang" and any(
+            path in url for path in ("/chat/completions", "/v1/messages", "/api/chat")
+        ):
+            return (
+                "provider 为 piyanxiang（SOAP XML 报文），但 base_url 路径像 OpenAI / Anthropic / Ollama "
+                "兼容端点；请核对 provider 与地址是否配套。"
+            )
+        return None
+
 
 class GenerationConfig(BaseSettings):
     """生成参数与 Agent 循环限制。"""
@@ -423,6 +446,13 @@ class AppConfig(BaseSettings):
         """用户配置目录，存放配置文件与命令历史。"""
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         return CONFIG_DIR
+
+    @property
+    def sessions_dir(self) -> Path:
+        """会话历史目录：每条会话一个 JSON 文件，退出时落盘。"""
+        path = CONFIG_DIR / "sessions"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
     @property
     def config_file(self) -> Path:

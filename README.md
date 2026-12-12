@@ -18,7 +18,9 @@
 - pydantic 入参校验，工具异常回灌模型而不是中断会话
 - tiktoken 上下文计数，超限时自动丢弃最旧历史并保持 tool 消息不悬空
 - 上下文窗口支持 128K / 256K / 512K / 1M / 1.1M / 1.5M / 2M / 3M / 4M 档位标签，按档位换算 token 数驱动压缩与裁剪，也可直接填 token 数
-- rich 终端渲染 + prompt_toolkit 命令历史，斜杠命令控制会话；应答文本按 Markdown 解析着色，支持标题、代码块、列表、引用、加粗、行内码；链接输出 OSC8 超链接序列可直接点击，裸地址自动补成链接，代码块内地址保持原样；行内 `$...$` 与块级 `$$...$$` 数学公式经 LaTeX 转 Unicode 后斜体着色展示，代码块内公式不参与解析
+- Textual 全屏终端界面：可滚动转录区 + 底部状态行（模型 / 目录 / 分支 / 权限模式 / 会话 ID）+ 输入框；审批与右键菜单是独立模态浮层，主界面半透明压暗、不切换整页，菜单出现在右键坐标处；提交会话期间状态行显示转圈指示，模型出字时底部实时显示流式占位预览，整轮结束整块重渲染 Markdown；斜杠命令控制会话；应答文本按 Markdown 解析着色，支持标题、代码块、列表、引用、加粗、行内码；链接输出 OSC8 超链接序列可直接点击，裸地址自动补成链接，代码块内地址保持原样；行内 `$...$` 与块级 `$$...$$` 数学公式经 LaTeX 转 Unicode 后斜体着色展示，代码块内公式不参与解析
+- 会话历史落盘：每次会话分配一个会话 ID，退出时把消息历史写入 `~/.vyrin/sessions/<会话 ID>.json`；启动不自动载入历史，通过 `/resume` 或转录区右键菜单手动选择最近会话恢复；状态行展示短会话 ID，恢复后重放历史消息
+- 转录区右键菜单：恢复会话、清空转录区、查看帮助、退出，鼠标右键呼出上下文菜单
 - 终端标题三段式：启动时显示应用名，提交提示词后先填提示词原文，再由模型生成简短标题覆盖；跨平台设置，生成失败不影响主对话
 
 ## 安装
@@ -124,6 +126,7 @@ uv run python -m vyrin_code
 | `/help` | 查看帮助 |
 | `/tools` | 列出全部可用工具 |
 | `/skills` | 列出全部可用技能 |
+| `/resume` | 手动列出最近会话并载入，不自动恢复历史 |
 | `/model <名称>` | 切换模型 |
 | `/clear` | 清空会话历史 |
 | `/compact [重点]` | 摘要压缩会话历史，可带聚焦指令指定保留重点 |
@@ -164,10 +167,15 @@ vyrin_code/
 ├── agent/loop.py       # Agent 主循环与消息历史
 ├── agent/compact.py    # 分层上下文压缩管线
 ├── agent/permissions.py # 工具调用权限决策层
+├── session_store.py    # 会话 ID 分配与历史落盘 / 恢复
 ├── skills/             # 技能发现、读取与创建
 ├── mcp/                # MCP 连接、发现与桥接调用
 ├── tools/              # 工具基类、注册表与内置工具
-├── ui/renderer.py      # rich 渲染与 prompt_toolkit 输入
+├── ui/
+│   ├── app.py          # Textual 应用装配、repl 主循环与 UI 门面
+│   ├── theme.py        # 配色 token 与全局样式表
+│   ├── widgets.py      # 转录区 / 状态行 / 审批弹窗
+│   └── renderer.py     # Markdown 公式转换、链接化等复用纯函数
 └── utils/tokenize.py   # token 计数与历史截断
 ```
 
@@ -179,7 +187,7 @@ vyrin_code/
 
 ## 依赖一览
 
-httpx[http2]、orjson、rich、prompt-toolkit、typer、pydantic、pydantic-settings、python-dotenv、aiofiles、GitPython、tenacity、loguru、platformdirs、tiktoken、pathspec、packaging、pyyaml。
+httpx[http2]、orjson、rich、prompt-toolkit、textual、typer、pydantic、pydantic-settings、python-dotenv、aiofiles、GitPython、tenacity、loguru、platformdirs、tiktoken、pathspec、packaging、pyyaml。
 
 可选 extras（按通道按需安装）：
 

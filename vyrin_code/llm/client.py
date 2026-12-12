@@ -11,8 +11,24 @@ from loguru import logger
 
 from ..config import AppConfig
 from ..exceptions import LLMRequestError
+from . import piyanxiang
 from .transport import piyanxiang_send
 from .types import ChatResult, TokenCallback, ToolCall
+
+
+def _friendly_llm_error(status: int, body: str) -> LLMRequestError:
+    """非 200 响应体若是 SOAP Fault，解析错误码并补可读说明；普通错误体原样保留。
+
+    JSON 报文误打到 Piyanxiang XML 端点时，服务端回 XML_PARSE_FAILED；这里把这一类
+    常见错配直接翻译成“provider 与端点协议不匹配”的提示，避免只抛出整段 XML 报文。
+    """
+    if piyanxiang.is_fault(body):
+        code, message = piyanxiang.parse_fault(body)
+        detail = message or body[:500]
+        if code == "XML_PARSE_FAILED":
+            detail += "；通常是 provider 与端点协议不匹配：当前以 JSON 报文打到了 Piyanxiang XML 端点，请把 provider 改为 piyanxiang。"
+        return LLMRequestError(status, f"{code}: {detail}" if code else detail)
+    return LLMRequestError(status, body[:500])
 
 # Anthropic Messages API 要求的协议版本头
 ANTHROPIC_VERSION = "2023-06-01"
@@ -241,8 +257,9 @@ class LLMClient:
             async with client.stream("POST", url, json=payload) as resp:
                 if resp.status_code != 200:
                     body = await resp.aread()
-                    detail = body.decode("utf-8", errors="replace")[:500]
-                    raise LLMRequestError(resp.status_code, detail)
+                    raise _friendly_llm_error(
+                        resp.status_code, body.decode("utf-8", errors="replace")
+                    )
 
                 async for line in resp.aiter_lines():
                     if not line or not line.startswith("data:"):
@@ -356,8 +373,9 @@ class LLMClient:
             async with client.stream("POST", url, json=payload) as resp:
                 if resp.status_code != 200:
                     body = await resp.aread()
-                    detail = body.decode("utf-8", errors="replace")[:500]
-                    raise LLMRequestError(resp.status_code, detail)
+                    raise _friendly_llm_error(
+                        resp.status_code, body.decode("utf-8", errors="replace")
+                    )
 
                 async for line in resp.aiter_lines():
                     if not line.strip():
@@ -488,8 +506,9 @@ class LLMClient:
             async with client.stream("POST", url, json=payload) as resp:
                 if resp.status_code != 200:
                     body = await resp.aread()
-                    detail = body.decode("utf-8", errors="replace")[:500]
-                    raise LLMRequestError(resp.status_code, detail)
+                    raise _friendly_llm_error(
+                        resp.status_code, body.decode("utf-8", errors="replace")
+                    )
 
                 async for line in resp.aiter_lines():
                     if not line:
