@@ -501,11 +501,11 @@ def parse_response(body: str) -> dict[str, Any]:
         result["resource_calls"].append(_parse_resource_call(business))
         return result
 
-    content_el = business.find("content")
-    if content_el is None:
-        content_el = business.find("fragment")
-    if content_el is not None and content_el.text:
-        result["content"] = content_el.text
+    content = _child_text(
+        business, "content", "fragment", "text", "reply", "message", "answer", "output"
+    )
+    if content:
+        result["content"] = content
 
     thinking_el = business.find("thinking")
     if thinking_el is not None and thinking_el.text:

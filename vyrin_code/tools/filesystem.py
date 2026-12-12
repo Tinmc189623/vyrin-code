@@ -310,3 +310,81 @@ class ListDirectoryTool(BaseTool):
                     }
                 )
         return items
+
+
+# 批量读取一次允许的文件数上限，避免一次灌入过多文件
+MAX_BATCH_FILES = 20
+
+
+class ReadFilesArgs(BaseModel):
+    """read_files 入参校验模型。"""
+
+    paths: list[str] = Field(description="要读取的文件路径列表，相对路径锚定工作目录")
+    max_lines: int = Field(default=4000, ge=1, le=20000, description="单个文件最多返回的行数")
+
+
+class ReadFilesTool(BaseTool):
+    """一次并行读取多个文本文件，分段返回，单文件失败不影响其余。"""
+
+    name: ClassVar[str] = "read_files"
+    description: ClassVar[str] = "批量读取多个文本文件并分段返回内容，适合一次探查多个相关文件；单个文件不存在或为二进制时只返回该文件的错误说明，不中断其余。"
+    preserve_output: ClassVar[bool] = True
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {
+            "paths": {"type": "array", "items": {"type": "string"}, "description": "文件路径列表"},
+            "max_lines": {"type": "integer", "description": "单个文件最多行数，默认 4000"},
+        },
+        "required": ["paths"],
+    }
+
+    async def run(self, ctx: ToolContext, args: dict[str, Any]) -> str:
+        try:
+            parsed = ReadFilesArgs(**args)
+        except ValidationError as exc:
+            raise ToolArgumentError(exc.errors()) from exc
+
+        cleaned = [p.strip() for p in parsed.paths if p and p.strip()]
+        if not cleaned:
+            raise ToolArgumentError("paths 不能为空")
+        if len(cleaned) > MAX_BATCH_FILES:
+            raise ToolArgumentError(f"一次最多读取 {MAX_BATCH_FILES} 个文件")
+
+        # 去重保持原顺序
+        seen: set[str] = set()
+        unique = [p for p in cleaned if not (p in seen or seen.add(p))]
+
+        sections = await asyncio.gather(
+            *[self._read_one(ctx, path, parsed.max_lines) for path in unique],
+            return_exceptions=False,
+        )
+        return "\n\n".join(sections)
+
+    @staticmethod
+    async def _read_one(ctx: ToolContext, raw_path: str, max_lines: int) -> str:
+        """读取单个文件并拼成一段；任何失败都转成段内错误说明，不抛出。"""
+        target = resolve_path(ctx, raw_path)
+        header = f"### {raw_path}"
+
+        if not target.is_file():
+            return f"{header}\n[错误] 文件不存在或不是普通文件：{target}"
+        if await _looks_binary(target):
+            return f"{header}\n[错误] 二进制文件，不按文本读取：{target}"
+
+        size = target.stat().st_size
+        if size > MAX_READ_BYTES:
+            return f"{header}\n[错误] 文件超过 {MAX_READ_BYTES // 1024}KB，请先用搜索定位片段"
+
+        try:
+            async with aiofiles.open(target, "r", encoding="utf-8", errors="replace") as fh:
+                lines = [line.rstrip("\n") async for line in fh]
+        except OSError as exc:
+            return f"{header}\n[错误] 读取失败：{exc}"
+
+        total = len(lines)
+        slice_lines = lines[:max_lines]
+        body = "\n".join(
+            f"{idx + 1:>6} | {line}" for idx, line in enumerate(slice_lines)
+        )
+        tail = f"\n……（共 {total} 行，已显示前 {len(slice_lines)} 行）" if total > len(slice_lines) else ""
+        return f"{header}\n📄 {target}（{_human_size(size)}，共 {total} 行）\n{body}{tail}"

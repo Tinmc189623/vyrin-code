@@ -173,7 +173,7 @@ class LLMClient:
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self._max_attempts = 3
+        self._max_attempts = max(1, self.config.generation.retries)
 
     async def chat(
         self,

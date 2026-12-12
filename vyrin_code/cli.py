@@ -66,5 +66,43 @@ def version() -> None:
     typer.echo(f"Vyrin Code {__version__}")
 
 
+def _mask_key(api_key: str) -> str:
+    """脱敏接口密钥：只留前缀与长度，不回显明文。"""
+    key = api_key.strip()
+    if not key:
+        return "未配置"
+    prefix = key[:3]
+    return f"{prefix}…（长度 {len(key)}）"
+
+
+@app.command()
+def config() -> None:
+    """打印当前配置概览（密钥脱敏，不回显明文）。"""
+    cfg = load_config()
+    proto = cfg.protocol
+    gen = cfg.generation
+    rows = [
+        ("协议提供商", proto.provider),
+        ("模型", proto.model),
+        ("接口地址", proto.base_url),
+        ("通道", proto.channel),
+        ("接口密钥", _mask_key(proto.api_key)),
+        ("工作目录", str(cfg.session.workdir)),
+        ("权限模式", cfg.permission.mode),
+        ("上下文窗口", f"{gen.context_window} tokens"),
+        ("最大轮数", str(gen.max_rounds)),
+        ("最大输出", f"{gen.max_tokens} tokens"),
+        ("会话目录", str(cfg.sessions_dir)),
+        ("会话数据库", str(cfg.sessions_db)),
+        ("配置文件", str(cfg.config_file)),
+    ]
+    width = max(len(label) for label, _ in rows)
+    for label, value in rows:
+        typer.echo(f"{label.ljust(width)}  {value}")
+    mismatch = proto.protocol_mismatch()
+    if mismatch:
+        typer.echo(f"\n警告：{mismatch}", err=True)
+
+
 if __name__ == "__main__":
     app()

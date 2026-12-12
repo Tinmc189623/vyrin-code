@@ -166,6 +166,7 @@ class GenerationConfig(BaseSettings):
     max_tokens: int = Field(default=4096, ge=256, le=128_000)
     max_rounds: int = Field(default=20, ge=1, le=100, description="Agent 循环最大轮数")
     timeout: float = Field(default=120.0, ge=5.0)
+    retries: int = Field(default=3, ge=1, le=5, description="单次请求最多尝试次数（含首次），仅对网络抖动与 5xx 重试")
 
     # ---- 上下文窗口与压缩阈值（两者独立可调）----
     context_window: int = Field(
@@ -449,9 +450,16 @@ class AppConfig(BaseSettings):
 
     @property
     def sessions_dir(self) -> Path:
-        """会话历史目录：每条会话一个 JSON 文件，退出时落盘。"""
+        """会话历史目录：存放 Markdown 导出文件，会话记录本身存在 SQLite。"""
         path = CONFIG_DIR / "sessions"
         path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def sessions_db(self) -> Path:
+        """会话历史 SQLite 数据库文件路径。"""
+        path = CONFIG_DIR / "sessions.db"
+        path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
     @property
@@ -489,6 +497,7 @@ class AppConfig(BaseSettings):
             [
                 f"- 二十四节气：当前处于「{cal.term}」区间；上一节气「{cal.prev_term or '—'}」，"
                 f"下一节气「{cal.next_term or '—'}」，距今约 {cal.days_to_next} 天",
+                f"- 当前模型型号：{self.protocol.model}",
                 f"- 操作系统：{env_desc}",
                 f"- 主机名：{hostname}",
                 f"- Python 运行时：{platform.python_version()}",

@@ -151,6 +151,22 @@ Screen {
 #picker-box Button:last-of-type {
     margin-bottom: 0;
 }
+
+.picker-row {
+    height: 3;
+    margin-bottom: 1;
+}
+
+.picker-row Button {
+    width: 1fr;
+    margin-right: 1;
+    margin-bottom: 0;
+}
+
+.picker-row Button:last-of-type {
+    width: auto;
+    margin-right: 0;
+}
 """
 
 # CSS 变量（供上面的样式表引用），与上面的 token 保持一致

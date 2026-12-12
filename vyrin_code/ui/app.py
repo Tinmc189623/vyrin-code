@@ -17,14 +17,23 @@ from rich.markdown import Markdown
 from rich.text import Text
 from textual import on
 from textual.app import App, Binding
+from textual.events import Key
 from textual.widgets import Input, Static
 
 from ..agent.loop import AgentSession
 from ..config import AppConfig
 from ..llm.client import LLMClient
 from ..mcp import McpManager
-from ..session_store import list_sessions, load_session, new_session_id, save_session
+from ..session_store import (
+    delete_session,
+    export_markdown,
+    list_sessions,
+    load_session,
+    new_session_id,
+    save_session,
+)
 from ..tools import ToolContext, ToolRegistry, build_registry
+from ..utils.tokenize import count_message
 from . import theme
 from .renderer import (
     MARKDOWN_CODE_THEME,
@@ -43,6 +52,22 @@ from .widgets import (
     StatusBar,
     TranscriptLog,
 )
+
+# 已注册斜杠命令，供 Tab 补全与帮助文案复用
+SLASH_COMMANDS = [
+    "/help",
+    "/tools",
+    "/skills",
+    "/resume",
+    "/delete",
+    "/model",
+    "/clear",
+    "/new",
+    "/export",
+    "/stats",
+    "/compact",
+    "/exit",
+]
 
 
 def _set_window_title(title: str, max_len: int = 12) -> None:
@@ -70,6 +95,21 @@ def _read_branch(workdir: Path) -> str:
         return Repo(str(workdir)).active_branch.name
     except Exception:  # 非仓库 / HEAD detached 等都回退为空
         return ""
+
+
+class HistoryInput(Input):
+    """输入框：在部件内部优先拦截上下方向键翻历史，避免被滚动容器消费后冒泡不到应用层。"""
+
+    @on(Key)
+    def _arrow_nav(self, event: Key) -> None:
+        """方向键直接驱动历史翻页并停止事件冒泡，不再依赖应用层全局按键处理器。"""
+        app = self.app
+        if event.key == "up":
+            event.stop()
+            app._history_prev()
+        elif event.key == "down":
+            event.stop()
+            app._history_next()
 
 
 class TextualUI:
@@ -119,9 +159,11 @@ class TextualUI:
     def render_markdown(self, text: str) -> None:
         """解析 Markdown 并着色：标题/代码块/列表/链接/行内码/数学公式，逐段写入转录区。"""
         self._preview().display = False
+        self._app._last_assistant_text = text
         protected, fences = _protect_fences(text)
         linked = _linkify_urls(protected)
         transcript = self._transcript()
+        transcript.write("")
         for kind, part in _split_math(linked):
             if not part.strip():
                 continue
@@ -129,14 +171,19 @@ class TextualUI:
             if kind == "math":
                 transcript.write_indented(Text(_convert_math(part), style=MATH_STYLE))
                 continue
-            transcript.write_indented(
-                Markdown(
-                    part,
-                    code_theme=MARKDOWN_CODE_THEME,
-                    justify="left",
-                    hyperlinks=True,
+            try:
+                transcript.write_indented(
+                    Markdown(
+                        part,
+                        code_theme=MARKDOWN_CODE_THEME,
+                        justify="left",
+                        hyperlinks=True,
+                    )
                 )
-            )
+            except Exception as exc:
+                # 单段 Markdown 解析/写入失败时降级纯文本，不让一段异常炸掉整轮正文
+                logger.debug("Markdown 段渲染失败，降级纯文本：{}", exc)
+                transcript.write_indented(Text(part, style=theme.DIM))
 
     def clear_stream(self) -> None:
         """丢弃尚未渲染的流式缓冲，隐藏预览，避免跨轮文本混叠。"""
@@ -186,6 +233,8 @@ class TextualUI:
             Text(
                 "/help 帮助  ·  /tools 工具  ·  /skills 技能  ·  "
                 "/model <名> 切模型  ·  /clear 清空历史  ·  "
+                "/new 新会话  ·  /export 导出 Markdown  ·  "
+                "/resume 恢复会话  ·  /delete <ID> 删除会话  ·  "
                 "/compact 压缩历史  ·  /exit 退出"
             )
         )
@@ -196,6 +245,10 @@ class TextualUI:
         for tool in sorted(registry.all_tools(), key=lambda t: t.name):
             lines.append(f"- {tool.name}：{tool.description}")
         self._transcript().write(Text("\n".join(lines)))
+
+    def render_stats(self, text: str) -> None:
+        """渲染会话统计文本到转录区。"""
+        self._transcript().write(Text(text))
 
     async def list_skills(self) -> None:
         """列出已发现技能：名称、来源与简介。"""
@@ -239,14 +292,18 @@ class VyrinApp(App[None]):
         self._session_id: str = ""
         self._input_queue: asyncio.Queue[str] = asyncio.Queue()
         self._mount_error: str | None = None
+        self._history: list[str] = []
+        self._history_index: int = 0
+        self._completion_index: int = 0
+        self._last_assistant_text: str = ""
 
     def compose(self) -> Any:
         """组装固定布局：转录区占满剩余高度，流式预览、状态行、输入框；浮层按需挂到屏幕。"""
         yield TranscriptLog()
         yield Static("", id="stream-preview")
         yield StatusBar()
-        yield Input(
-            placeholder="输入消息，Enter 发送；/help 查看斜杠命令",
+        yield HistoryInput(
+            placeholder="输入消息，Enter 发送；↑/↓ 翻历史；/help 查看命令",
             id="prompt-input",
         )
 
@@ -291,7 +348,7 @@ class VyrinApp(App[None]):
         bar = self.query_one(StatusBar)
         bar.set_working(flag)
 
-    async def mount_floating(self, panel: FloatingPanel) -> str | None:
+    async def mount_floating(self, panel: FloatingPanel) -> Any:
         """弹出模态浮层并等待选择结果；dismiss 后自动回到主界面焦点。"""
         return await self.push_screen_wait(panel)
 
@@ -340,12 +397,68 @@ class VyrinApp(App[None]):
             elif role == "tool":
                 self._ui.render_tool_result(content)
 
+    def _start_new_session(self) -> None:
+        """落盘当前会话后开启全新会话：清空历史、分配新 ID、清转录区并刷新状态。"""
+        if self._session is not None:
+            has_history = any(m.get("role") != "system" for m in self._session.messages)
+            if has_history and self._session_id:
+                try:
+                    save_session(
+                        self.config,
+                        self._session_id,
+                        self._session.messages,
+                        self.config.protocol.model,
+                        self.config.session.workdir,
+                    )
+                except Exception as exc:  # 保存失败不阻断开新会话
+                    logger.warning("切换会话前历史保存失败：{}", exc)
+            self._session.clear()
+        self._session_id = new_session_id()
+        if self._ui:
+            self._ui.clear_transcript()
+        self._refresh_status()
+        if self._ui:
+            self._ui.notify(f"已开启新会话 {self._session_id[:8]}")
+
     async def _open_session_picker(self) -> None:
-        """弹出最近会话选择浮层，选中后手动载入对应会话。"""
+        """弹出最近会话浮层；按浮层回传动作恢复或删除对应会话。"""
         sessions = list_sessions(self.config)[:10]
         picked = await self.mount_floating(SessionPickerPanel(sessions))
-        if picked:
-            self._resume_session(picked)
+        if not isinstance(picked, dict):
+            return
+        sid = picked.get("session_id")
+        if not sid:
+            return
+        if picked.get("action") == "delete":
+            self._delete_picked_session(sid)
+        else:
+            self._resume_session(sid)
+
+    def _delete_picked_session(self, session_id: str) -> None:
+        """删除历史会话；若删的是当前会话则清空并开启新会话。"""
+        ok = delete_session(self.config, session_id)
+        if self._ui is None:
+            return
+        if not ok:
+            self._ui.error("会话不存在或已删除")
+            return
+        if session_id == self._session_id:
+            if self._session:
+                self._session.clear()
+            self._session_id = new_session_id()
+            self._ui.clear_transcript()
+            self._refresh_status()
+        self._ui.notify(f"已删除会话 {session_id[:8]}")
+
+    def _resolve_session_id(self, key: str) -> str | None:
+        """按完整 ID 或短前缀定位会话；命中返回真实会话 ID，否则 None。"""
+        if load_session(self.config, key) is not None:
+            return key
+        for data in list_sessions(self.config):
+            sid = str(data.get("session_id", ""))
+            if sid.startswith(key) or sid[:8] == key:
+                return sid
+        return None
 
     @on(TranscriptLog.RequestMenu)
     def _open_context_menu(self, event: TranscriptLog.RequestMenu) -> None:
@@ -356,7 +469,9 @@ class VyrinApp(App[None]):
     async def _handle_menu(self, panel: ContextMenuPanel) -> None:
         """在 worker 里等待菜单选择并执行动作；push_screen_wait 需要 worker 上下文。"""
         action = await self.mount_floating(panel)
-        if action == "resume":
+        if action == "copy":
+            self.copy_last_reply()
+        elif action == "resume":
             await self._open_session_picker()
         elif action == "clear":
             if self._session:
@@ -372,11 +487,109 @@ class VyrinApp(App[None]):
 
     @on(Input.Submitted, "#prompt-input")
     def _on_submit(self, event: Input.Submitted) -> None:
-        """输入框回车：把文本放进队列，由 repl worker 取出处理。"""
+        """输入框回车：记入历史并把文本放进队列，由 repl worker 取出处理。"""
         text = event.value.strip()
         if text:
+            self._push_history(text)
             self._input_queue.put_nowait(text)
         event.input.value = ""
+
+    def _push_history(self, text: str) -> None:
+        """追加一条已提交输入；与上一条重复不重复入列，游标回到末尾。"""
+        if not self._history or self._history[-1] != text:
+            self._history.append(text)
+        self._history_index = len(self._history)
+
+    def _history_prev(self) -> None:
+        """上翻一条历史：到更早的记录；已在最旧记录则保持不动。"""
+        if not self._history:
+            return
+        inp = self.query_one(Input)
+        if self._history_index > 0:
+            self._history_index -= 1
+            inp.value = self._history[self._history_index]
+            inp.cursor_position = len(inp.value)
+
+    def _history_next(self) -> None:
+        """下翻一条历史：到更新的记录；越过末尾时清空输入框。"""
+        if self._history_index >= len(self._history):
+            return
+        inp = self.query_one(Input)
+        self._history_index += 1
+        if self._history_index == len(self._history):
+            inp.value = ""
+        else:
+            inp.value = self._history[self._history_index]
+            inp.cursor_position = len(inp.value)
+
+    def _complete_command(self) -> None:
+        """Tab 补全：按当前前缀匹配命令并在命中项之间轮换回填。"""
+        inp = self.query_one(Input)
+        current = inp.value.strip()
+        prefix = current[1:] if current.startswith("/") else ""
+        matches = [c for c in SLASH_COMMANDS if c[1:].startswith(prefix)]
+        if not matches:
+            return
+        if current in matches:
+            self._completion_index = (self._completion_index + 1) % len(matches)
+        else:
+            self._completion_index = 0
+        inp.value = matches[self._completion_index]
+        inp.cursor_position = len(inp.value)
+
+    def _clear_input(self) -> None:
+        """Ctrl+U 清空当前输入行。"""
+        self.query_one(Input).value = ""
+
+    def _stats_lines(self) -> list[str]:
+        """计算会话统计行：消息数、角色分布、工具调用次数与估算 token 占用。"""
+        messages = self._session.messages
+        model = self.config.protocol.model
+        roles: dict[str, int] = {}
+        tool_calls = 0
+        total_tokens = 0
+        for msg in messages:
+            role = str(msg.get("role", ""))
+            roles[role] = roles.get(role, 0) + 1
+            tool_calls += len(msg.get("tool_calls", []) or [])
+            total_tokens += count_message(msg, model)
+        window = self.config.generation.context_window
+        ratio = (total_tokens / window * 100) if window else 0
+        return [
+            "📊 会话统计",
+            f"消息总数：{len(messages)}（用户 {roles.get('user', 0)} · 助手 {roles.get('assistant', 0)} · 工具 {roles.get('tool', 0)}）",
+            f"工具调用：{tool_calls} 次",
+            f"估算占用：{total_tokens} tokens / 窗口 {window}（{ratio:.1f}%）",
+        ]
+
+    def _render_stats(self) -> None:
+        """把会话统计写入转录区。"""
+        if self._session is None or self._ui is None:
+            return
+        self._ui.render_stats("\n".join(self._stats_lines()))
+
+    def copy_last_reply(self) -> None:
+        """把最后一条助手回复写入系统剪贴板（终端经 OSC 52 序列）；无回复时给出提示。"""
+        if not self._last_assistant_text.strip():
+            if self._ui:
+                self._ui.notify("暂无可复制的回复")
+            return
+        self.copy_to_clipboard(self._last_assistant_text)
+        if self._ui:
+            self._ui.notify("已复制最后一条回复")
+
+    @on(Key)
+    def _on_input_key(self, event: Key) -> None:
+        """输入框聚焦时处理命令补全与整行清空；上下翻页由 HistoryInput 内部拦截。"""
+        inp = self.query_one(Input)
+        if not inp.has_focus:
+            return
+        if event.key == "tab":
+            self._complete_command()
+            event.stop()
+        elif event.key == "ctrl+u":
+            self._clear_input()
+            event.stop()
 
     async def _repl_loop(self) -> None:
         """repl 主循环：取输入、解析斜杠命令、提交会话；与原 run_repl 行为一致。"""
@@ -393,6 +606,29 @@ class VyrinApp(App[None]):
                 if self._ui:
                     self._ui.clear_transcript()
                     self._ui.notify("会话历史已清空")
+                continue
+            if text == "/new":
+                self._start_new_session()
+                continue
+            if text == "/export":
+                if self._session is None:
+                    continue
+                try:
+                    path = export_markdown(
+                        self.config,
+                        self._session_id,
+                        self._session.messages,
+                        self.config.protocol.model,
+                        self.config.session.workdir,
+                    )
+                    if self._ui:
+                        self._ui.notify(f"已导出会话：{path}")
+                except Exception as exc:
+                    if self._ui:
+                        self._ui.error(f"导出失败：{exc}")
+                continue
+            if text == "/stats":
+                self._render_stats()
                 continue
             if text == "/compact" or text.startswith("/compact "):
                 if self._session is None or self._ui is None:
@@ -419,6 +655,19 @@ class VyrinApp(App[None]):
                 continue
             if text == "/resume":
                 await self._open_session_picker()
+                continue
+            if text.startswith("/delete"):
+                parts = text.split(maxsplit=1)
+                if len(parts) < 2 or not parts[1].strip():
+                    if self._ui:
+                        self._ui.warn("用法：/delete <会话ID 或前缀>")
+                    continue
+                target = self._resolve_session_id(parts[1].strip())
+                if not target:
+                    if self._ui:
+                        self._ui.error("未找到匹配的会话")
+                    continue
+                self._delete_picked_session(target)
                 continue
             if text.startswith("/model"):
                 parts = text.split(maxsplit=1)

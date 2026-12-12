@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import platform
 import shutil
 import socket
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from ..exceptions import ToolArgumentError, ToolError
 from .base import BaseTool, ToolContext, resolve_path
+from .filesystem import MAX_READ_BYTES, _looks_binary
 from .search import MAX_FILE_BYTES, _is_skipped, _load_gitignore
 
 # 目录树最多展示的条目数，避免超大工程刷屏
@@ -514,3 +516,187 @@ class EnvInfoTool(BaseTool):
             f"模型：{config.protocol.model}",
         ]
         return "\n".join(lines)
+
+
+# 后缀到自然语言的映射，用于概览里按语言聚合
+_LANG_BY_SUFFIX: dict[str, str] = {
+    ".py": "Python", ".js": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
+    ".jsx": "JavaScript", ".go": "Go", ".rs": "Rust", ".java": "Java",
+    ".c": "C", ".h": "C", ".cpp": "C++", ".cc": "C++", ".cxx": "C++",
+    ".cs": "C#", ".rb": "Ruby", ".php": "PHP", ".swift": "Swift",
+    ".md": "Markdown", ".yml": "YAML", ".yaml": "YAML", ".toml": "TOML",
+    ".json": "JSON", ".sh": "Shell", ".bat": "Batch", ".sql": "SQL",
+}
+# 概览里列出的主要语言条数上限
+TOP_LANGS = 8
+# README 候选文件名（按优先级）
+_README_NAMES = ("README.md", "README.txt", "readme.md", "README")
+
+
+class ProjectOverviewArgs(BaseModel):
+    """project_overview 入参校验模型。"""
+
+    readme_lines: int = Field(default=12, ge=0, le=60, description="README 摘要展示的行数，0 表示不附")
+
+
+class ProjectOverviewTool(BaseTool):
+    """一轮汇总项目全貌：顶层目录、语言分布、代码总量与 README 摘要。"""
+
+    name: ClassVar[str] = "project_overview"
+    description: ClassVar[str] = "一轮汇总项目全貌：顶层目录、按语言聚合的文件数与行数、文件总量，并附 README 开头摘要；自动跳过依赖目录、二进制与忽略文件，适合开工前先建立整体认知。"
+    preserve_output: ClassVar[bool] = True
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {
+            "readme_lines": {"type": "integer", "description": "README 摘要行数，默认 12，0 表示不附"},
+        },
+    }
+
+    async def run(self, ctx: ToolContext, args: dict[str, Any]) -> str:
+        try:
+            parsed = ProjectOverviewArgs(**args)
+        except ValidationError as exc:
+            raise ToolArgumentError(exc.errors()) from exc
+
+        root = resolve_path(ctx, ".")
+        if not root.is_dir():
+            raise ToolError(f"目录不存在：{root}")
+        spec = _load_gitignore(ctx)
+
+        stats, top_dirs, readme = await asyncio.to_thread(
+            self._collect, root, spec, parsed.readme_lines
+        )
+        file_count, total_lines, total_bytes, by_lang = stats
+
+        lines = [f"📚 项目概览：{root.name}"]
+        if top_dirs:
+            lines.append("顶层目录：" + "、".join(top_dirs))
+        if file_count == 0:
+            lines.append("未统计到文本文件。")
+            return "\n".join(lines)
+
+        lines.append(f"文件总数：{file_count}，总行数：{total_lines}，总大小：{_human_size(total_bytes)}")
+        ranked = sorted(by_lang.items(), key=lambda item: item[1][1], reverse=True)[:TOP_LANGS]
+        for lang, (count, lang_lines) in ranked:
+            lines.append(f"- {lang}：{count} 个文件，{lang_lines} 行")
+
+        if readme:
+            readme_name, readme_body = readme
+            lines.append(f"\n{readme_name} 摘要：")
+            lines.extend(readme_body)
+        return "\n".join(lines)
+
+    @staticmethod
+    def _collect(
+        root: Path, spec: Any, readme_lines: int
+    ) -> tuple[tuple[int, int, int, dict[str, tuple[int, int]]], list[str], tuple[str, list[str]] | None]:
+        """同步遍历聚合语言统计与顶层目录（放进线程池执行）。"""
+        by_lang: dict[str, tuple[int, int]] = {}
+        top_dirs: list[str] = []
+        file_count = total_lines = total_bytes = 0
+
+        for path in root.rglob("*"):
+            if not path.is_file() or _is_skipped(path, root, spec):
+                continue
+            try:
+                size = path.stat().st_size
+                if size > MAX_FILE_BYTES:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+            lang = _LANG_BY_SUFFIX.get(path.suffix.lower(), "其他")
+            line_n = text.count("\n") + (0 if text.endswith("\n") or not text else 1)
+            count, lang_lines = by_lang.get(lang, (0, 0))
+            by_lang[lang] = (count + 1, lang_lines + line_n)
+            file_count += 1
+            total_lines += line_n
+            total_bytes += size
+
+        for entry in sorted(root.iterdir(), key=lambda e: e.name.lower()):
+            if entry.is_dir() and not _is_skipped(entry, root, spec):
+                top_dirs.append(entry.name + "/")
+
+        readme: tuple[str, list[str]] | None = None
+        if readme_lines > 0:
+            for name in _README_NAMES:
+                candidate = root / name
+                if candidate.is_file():
+                    try:
+                        body = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
+                        readme = (name, body[:readme_lines])
+                    except OSError:
+                        readme = None
+                    break
+
+        return (file_count, total_lines, total_bytes, by_lang), top_dirs, readme
+
+
+class DiffFilesArgs(BaseModel):
+    """diff_files 入参校验模型。"""
+
+    path_a: str = Field(description="对比基准文件路径")
+    path_b: str = Field(description="待对比文件路径")
+    context_lines: int = Field(default=3, ge=0, le=10, description="差异上下文行数")
+
+
+class DiffFilesTool(BaseTool):
+    """对比两个文本文件，输出统一格式 diff 与增删行统计。"""
+
+    name: ClassVar[str] = "diff_files"
+    description: ClassVar[str] = "对比两个文本文件的内容差异，输出统一格式 diff（增删行与上下文）并统计新增/删除行数；二进制、目录或缺失文件给出友好提示。"
+    preserve_output: ClassVar[bool] = False
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {
+            "path_a": {"type": "string", "description": "对比基准文件路径"},
+            "path_b": {"type": "string", "description": "待对比文件路径"},
+            "context_lines": {"type": "integer", "description": "差异上下文行数，默认 3，0 表示不带上下文"},
+        },
+        "required": ["path_a", "path_b"],
+    }
+
+    async def run(self, ctx: ToolContext, args: dict[str, Any]) -> str:
+        try:
+            parsed = DiffFilesArgs(**args)
+        except ValidationError as exc:
+            raise ToolArgumentError(exc.errors()) from exc
+
+        path_a = resolve_path(ctx, parsed.path_a)
+        path_b = resolve_path(ctx, parsed.path_b)
+        for label, path in (("基准", path_a), ("待对比", path_b)):
+            if not path.exists():
+                raise ToolError(f"{label}文件不存在：{path}")
+            if path.is_dir():
+                raise ToolError(f"{label}路径是目录，不是文件：{path}")
+            if await _looks_binary(path):
+                raise ToolError(f"{label}文件疑似二进制，无法按文本对比：{path}")
+
+        text_a = await asyncio.to_thread(self._read_text, path_a)
+        text_b = await asyncio.to_thread(self._read_text, path_b)
+        if text_a == text_b:
+            return f"两文件内容一致：\n{path_a}\n{path_b}"
+
+        diff = list(
+            difflib.unified_diff(
+                text_a.splitlines(),
+                text_b.splitlines(),
+                fromfile=path_a.name,
+                tofile=path_b.name,
+                n=parsed.context_lines,
+                lineterm="",
+            )
+        )
+        added = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
+        removed = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
+        header = f"差异概览：+{added} 行，-{removed} 行"
+        return header + "\n" + "\n".join(diff)
+
+    @staticmethod
+    def _read_text(path: Path) -> str:
+        """读取文本文件；超过读取上限抛 ToolError，解码失败用替换字符兜底。"""
+        size = path.stat().st_size
+        if size > MAX_READ_BYTES:
+            raise ToolError(f"文件过大（{size} 字节），超过读取上限：{path}")
+        return path.read_text(encoding="utf-8", errors="replace")

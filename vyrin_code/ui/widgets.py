@@ -62,8 +62,13 @@ class TranscriptLog(RichLog):
             event.stop()
             self.post_message(self.RequestMenu(event.screen_x, event.screen_y))
 
+    def write_blank(self) -> None:
+        """补一个空行，把相邻消息块隔开，避免上下两条内容紧密粘连。"""
+        self.write("")
+
     def write_user(self, text: str) -> None:
         """渲染一条用户消息：仅正文与轻量提示符，不标注角色称呼。"""
+        self.write_blank()
         self.write(Text(f"› {text}"))
 
     def write_assistant(self, text: str) -> None:
@@ -137,12 +142,24 @@ class StatusBar(Horizontal):
         self.query_one("#status-spinner", LoadingIndicator).display = flag
 
 
+class PanelBody(Vertical):
+    """浮层面板内容容器：拦截内部鼠标按下，阻止冒泡到屏幕背景而误关闭。"""
+
+    def on_mouse_down(self, event: MouseDown) -> None:
+        """容器内部按下停止事件冒泡；背景遮罩点击才会触发屏幕级关闭。"""
+        event.stop()
+
+
 class FloatingPanel(ModalScreen[str | None]):
     """浮层模态 Screen：主界面保留可见但不可交互，选择后 dismiss 回传结果。"""
 
     def dismiss_result(self, result: str | None) -> None:
         """关闭浮层并回传选择结果；消息处理器里直接调用，不 await dismiss。"""
         self.dismiss(result)
+
+    def on_mouse_down(self, event: MouseDown) -> None:
+        """点击面板之外的背景空白处取消浮层并回传 None，等价于按 Esc。"""
+        self.dismiss_result(None)
 
     def on_key(self, event: Key) -> None:
         """按 Esc 取消浮层，回传 None。"""
@@ -161,7 +178,8 @@ class ContextMenuPanel(FloatingPanel):
 
     def compose(self) -> Any:
         """组装竖排菜单项，外层容器按右键坐标绝对定位。"""
-        yield Vertical(
+        yield PanelBody(
+            Button("复制最后回复", id="copy"),
             Button("恢复会话…", id="resume"),
             Button("清空转录区", id="clear"),
             Button("查看帮助", id="help"),
@@ -196,7 +214,7 @@ class PermissionPanel(FloatingPanel):
     def compose(self) -> Any:
         """组装审批面板：标题、工具信息与三个操作按钮，整体居中。"""
         args = _args_preview(self._call.arguments)
-        yield Vertical(
+        yield PanelBody(
             Label("🔐 权限审批", classes="tool-call"),
             Static(f"工具：{self._call.name}", classes="tool-call"),
             Static(args, classes="tool-args"),
@@ -225,7 +243,7 @@ class PermissionPanel(FloatingPanel):
 
 
 class SessionPickerPanel(FloatingPanel):
-    """恢复会话浮层：列出最近会话，选中后回传会话 ID；无会话或取消回传 None。"""
+    """恢复会话浮层：列出最近会话，选中后回传动作与会话 ID；无会话或取消回传 None。"""
 
     def __init__(self, sessions: list[dict[str, Any]]) -> None:
         """记录待展示的会话列表（已按保存时间倒序）。"""
@@ -234,19 +252,21 @@ class SessionPickerPanel(FloatingPanel):
         self.add_class("picker-panel")
 
     def compose(self) -> Any:
-        """组装面板：标题加会话按钮列表，整体居中；真实会话 ID 挂在按钮属性上。"""
-        buttons: list[Button] = []
+        """组装面板：标题加会话行，每行恢复按钮与删除按钮并列；真实 ID 挂在按钮属性。"""
+        rows: list[Any] = []
         if not self._sessions:
-            buttons.append(Button("（暂无已保存的会话）", id="__none__", disabled=True))
+            rows.append(Button("（暂无已保存的会话）", id="__none__", disabled=True))
         else:
             for index, data in enumerate(self._sessions):
                 sid = str(data.get("session_id", ""))
                 saved = str(data.get("saved_at", ""))[:16]
                 summary = self._summary(data.get("messages", []))
-                button = Button(f"{sid[:8]} · {saved} · {summary}", id=f"sess-{index}")
-                button.session_id = sid
-                buttons.append(button)
-        yield Vertical(Label("📂 恢复会话", classes="tool-call"), *buttons, id="picker-box")
+                resume_btn = Button(f"{sid[:8]} · {saved} · {summary}", id=f"sess-{index}")
+                resume_btn.session_id = sid
+                del_btn = Button("✕", id=f"del-{index}", variant="error")
+                del_btn.session_id = sid
+                rows.append(Horizontal(resume_btn, del_btn, classes="picker-row"))
+        yield PanelBody(Label("📂 恢复会话", classes="tool-call"), *rows, id="picker-box")
 
     @staticmethod
     def _summary(messages: list[dict[str, Any]]) -> str:
@@ -259,8 +279,10 @@ class SessionPickerPanel(FloatingPanel):
 
     @on(Button.Pressed)
     def _picked(self, event: Button.Pressed) -> None:
-        """选中会话：从按钮属性取回 ID；占位项回传 None。"""
-        if event.button.id == "__none__":
+        """点击：从按钮属性取回 ID；删除按钮标 delete，其余标 resume；占位项回传 None。"""
+        sid = getattr(event.button, "session_id", None)
+        if not sid:
             self.dismiss_result(None)
-        else:
-            self.dismiss_result(getattr(event.button, "session_id", None))
+            return
+        action = "delete" if str(event.button.id).startswith("del-") else "resume"
+        self.dismiss_result({"action": action, "session_id": sid})

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -75,6 +76,8 @@ class AgentSession:
         self.client = client
         self.ui = ui
         self.permissions = PermissionManager(config)
+        # 审批浮层串行化：同轮并发执行时，避免多个确认弹窗同时压栈
+        self._permission_lock = asyncio.Lock()
         system_content = config.system_prompt()
         system_content = f"{system_content}\n\n{_tools_block(self.registry)}"
         project_docs = load_project_docs(config.session.workdir)
@@ -161,10 +164,22 @@ class AgentSession:
                 self.ui.finish_assistant()
                 return
 
-            # 逐个执行工具，结果以 tool 消息回灌；单个失败不影响后续工具
+            # 先渲染本轮全部工具调用标识，再并发执行；结果按原顺序回灌，单个失败不影响其余
             for call in result.tool_calls:
                 self.ui.render_tool_call(call)
-                output = await self._run_with_permission(call)
+
+            async def _execute(call: ToolCall) -> str:
+                try:
+                    return await self._run_with_permission(call)
+                except Exception as exc:  # 并发协程内兜底，异常转文本回灌，不炸主循环
+                    logger.exception("工具 {} 执行异常", call.name)
+                    return f"[工具异常] {type(exc).__name__}: {exc}"
+
+            outputs = await asyncio.gather(
+                *[_execute(call) for call in result.tool_calls]
+            )
+
+            for call, output in zip(result.tool_calls, outputs):
                 self.ui.render_tool_result(output)
                 self.messages.append(
                     {
@@ -247,7 +262,8 @@ class AgentSession:
             if verdict.level == "high":
                 return f"[权限拒绝：高风险操作] {verdict.reason}"
             # medium 与 unclear 都转人工；unclear 不自动执行，由用户确认后再决定
-            choice = await self.ui.ask_permission(call)
+            async with self._permission_lock:
+                choice = await self.ui.ask_permission(call)
             if choice == "deny":
                 return "[权限拒绝：用户取消本次操作]"
             if choice == "session":
@@ -255,7 +271,8 @@ class AgentSession:
             return await self.registry.dispatch(call.name, call.arguments)
 
         if decision.outcome == "ask":
-            choice = await self.ui.ask_permission(call)
+            async with self._permission_lock:
+                choice = await self.ui.ask_permission(call)
             if choice == "deny":
                 return "[权限拒绝：用户取消本次操作]"
             if choice == "session":

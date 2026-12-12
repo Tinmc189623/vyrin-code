@@ -6,14 +6,16 @@ from .extended import (
     CopyPathTool,
     CreateDirectoryTool,
     DeletePathTool,
+    DiffFilesTool,
     EnvInfoTool,
     FileTreeTool,
     GitBranchTool,
     GitLogTool,
     HttpFetchTool,
     MovePathTool,
+    ProjectOverviewTool,
 )
-from .filesystem import EditFileTool, ListDirectoryTool, ReadFileTool, WriteFileTool
+from .filesystem import EditFileTool, ListDirectoryTool, ReadFileTool, ReadFilesTool, WriteFileTool
 from .git_tools import GitStatusTool
 from .search import GlobFilesTool, SearchTextTool
 from .shell import KillShellTool, ListBackgroundTool, RunShellTool
@@ -25,6 +27,7 @@ def build_registry(ctx: ToolContext) -> ToolRegistry:
     registry = ToolRegistry(ctx)
     for tool in (
         ReadFileTool(),
+        ReadFilesTool(),
         WriteFileTool(),
         EditFileTool(),
         ListDirectoryTool(),
@@ -39,6 +42,7 @@ def build_registry(ctx: ToolContext) -> ToolRegistry:
         CreateSkillTool(),
         FileTreeTool(),
         CodeStatsTool(),
+        ProjectOverviewTool(),
         CreateDirectoryTool(),
         MovePathTool(),
         CopyPathTool(),
@@ -47,6 +51,7 @@ def build_registry(ctx: ToolContext) -> ToolRegistry:
         GitBranchTool(),
         HttpFetchTool(),
         EnvInfoTool(),
+        DiffFilesTool(),
     ):
         registry.register(tool)
     return registry

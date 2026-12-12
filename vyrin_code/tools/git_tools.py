@@ -23,10 +23,13 @@ def _collect_status(workdir: str) -> dict[str, Any]:
 
     try:
         branch = repo.active_branch.name
+    except (TypeError, ValueError, IndexError, AttributeError):
+        branch = f"HEAD detached @ {repo.head.commit.hexsha[:8]}"
+
+    try:
         tracking = repo.active_branch.tracking_branch()
         upstream = tracking.name if tracking is not None else "-"
-    except TypeError:
-        branch = f"HEAD detached @ {repo.head.commit.hexsha[:8]}"
+    except (TypeError, ValueError, IndexError, AttributeError):
         upstream = "-"
 
     recent: list[str] = []
@@ -62,7 +65,7 @@ class GitStatusTool(BaseTool):
             data = await asyncio.to_thread(_collect_status, workdir)
         except InvalidGitRepositoryError as exc:
             raise ToolError("当前目录不是 Git 仓库") from exc
-        except (GitCommandError, OSError) as exc:
+        except (GitCommandError, OSError, ValueError, IndexError) as exc:
             raise ToolError(f"读取 Git 状态失败：{exc}") from exc
 
         lines = [f"分支：{data['branch']}（上游 {data['upstream']}）"]

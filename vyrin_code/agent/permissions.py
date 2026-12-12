@@ -17,15 +17,22 @@ from ..config import AppConfig
 
 # 只读工具：默认模式下无需审批即可在允许目录内读取
 READONLY_TOOLS = {
-    "read_file", "list_directory", "glob_files", "search_text", "git_status",
-    "file_tree", "code_stats", "git_log", "git_branch", "env_info",
+    "read_file", "read_files", "list_directory", "glob_files", "search_text",
+    "git_status", "file_tree", "code_stats", "git_log", "git_branch", "env_info",
+    "project_overview", "diff_files", "list_skills", "read_skill", "list_background",
 }
 # 文件写入工具：受目录范围与保护路径约束
 WRITE_TOOLS = {
-    "write_file", "edit_file", "create_directory", "move_path", "copy_path", "delete_path",
+    "write_file", "edit_file", "create_directory", "move_path", "copy_path",
+    "delete_path", "create_skill",
 }
 # 执行类工具：默认模式下需要审批
-EXEC_TOOLS = {"run_shell", "http_fetch"}
+EXEC_TOOLS = {"run_shell", "http_fetch", "kill_shell"}
+# MCP 只读桥接工具名后缀（前缀为 server 名，形如 `<server>__read_resource`）
+MCP_READONLY_SUFFIXES = ("__read_resource", "__get_prompt")
+# 写/移动类工具参与路径校验的入参键：目标路径、源路径
+TARGET_PATH_KEYS = ("path", "destination")
+SOURCE_PATH_KEYS = ("source",)
 
 
 @dataclass(slots=True)
@@ -51,16 +58,21 @@ class PermissionManager:
         """判定一次工具调用是否放行；返回结论与原因。"""
         mode = self.config.permission.mode
 
-        if mode == "bypass":
-            return PermissionDecision("allow", "bypass 模式跳过权限检查")
-
         if tool_name in self.config.permission.deny_tools:
             return PermissionDecision("deny", "工具在硬拒绝名单内")
+
+        # 保护路径是硬边界：任何模式（含 bypass）都不得读写或移动受保护文件。
+        protected = self._check_protected(arguments)
+        if protected:
+            return PermissionDecision("deny", protected)
+
+        if mode == "bypass":
+            return PermissionDecision("allow", "bypass 模式跳过权限检查")
 
         if tool_name in self._session_allowed:
             return PermissionDecision("allow", "会话内已放行")
 
-        if mode == "plan" and tool_name not in READONLY_TOOLS:
+        if mode == "plan" and not self._is_readonly(tool_name):
             return PermissionDecision("deny", "plan 模式仅允许只读操作")
 
         if tool_name in WRITE_TOOLS:
@@ -71,7 +83,7 @@ class PermissionManager:
         if tool_name in self.config.permission.allow_tools:
             return PermissionDecision("allow", "工具在自动放行名单内")
 
-        if tool_name in READONLY_TOOLS:
+        if self._is_readonly(tool_name):
             return PermissionDecision("allow", "只读工具")
 
         if mode == "accept_edits" and tool_name in WRITE_TOOLS:
@@ -84,6 +96,15 @@ class PermissionManager:
 
         return PermissionDecision("ask", "需要用户审批")
 
+    @staticmethod
+    def _is_readonly_mcp(tool_name: str) -> bool:
+        """判断是否为 MCP 只读桥接工具（资源读取、提示模板获取）。"""
+        return tool_name.endswith(MCP_READONLY_SUFFIXES)
+
+    def _is_readonly(self, tool_name: str) -> bool:
+        """只读工具判定：内置只读集合 + MCP 只读桥接。"""
+        return tool_name in READONLY_TOOLS or self._is_readonly_mcp(tool_name)
+
     def _allowed_roots(self) -> list[Path]:
         """允许读写的目录根：工作目录加上附加目录。"""
         roots = [self.config.session.workdir]
@@ -91,19 +112,36 @@ class PermissionManager:
             roots.append(Path(extra).expanduser().resolve())
         return roots
 
+    def _resolve(self, raw: Any) -> Path | None:
+        """把入参路径解析为绝对路径；空值或非文本返回 None。"""
+        if raw is None or raw == "":
+            return None
+        target = Path(str(raw)).expanduser()
+        if not target.is_absolute():
+            target = self.config.session.workdir / target
+        return target.resolve()
+
+    def _check_protected(self, arguments: dict[str, Any]) -> str | None:
+        """扫描目标与源路径，命中保护 glob 即返回拒绝原因；bypass 下同样生效。"""
+        keys = TARGET_PATH_KEYS + SOURCE_PATH_KEYS
+        for key in keys:
+            target = self._resolve(arguments.get(key))
+            if target is None:
+                continue
+            if self._matches_protected(target):
+                return f"路径受保护，禁止操作：{target}"
+        return None
+
     def _check_write_path(self, arguments: dict[str, Any]) -> str | None:
         """校验写操作目标在允许目录内且不在保护路径；返回拒绝原因，通过则返回 None。
 
-        覆盖 path / destination 两类目标参数；source 为操作源，不做目录范围限制。
+        覆盖 path / destination 目标参数；source 为操作源，不做目录范围限制，
+        其保护路径拦截已由 `_check_protected` 在入口统一完成。
         """
-        for key in ("path", "destination"):
-            raw = arguments.get(key)
-            if not raw:
+        for key in TARGET_PATH_KEYS:
+            target = self._resolve(arguments.get(key))
+            if target is None:
                 continue
-            target = Path(str(raw)).expanduser()
-            if not target.is_absolute():
-                target = self.config.session.workdir / target
-            target = target.resolve()
 
             within = any(self._is_relative_to(target, root) for root in self._allowed_roots())
             if not within:

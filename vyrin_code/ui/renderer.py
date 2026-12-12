@@ -171,9 +171,14 @@ class TerminalUI:
             if kind == "math":
                 self.console.print(Text(_convert_math(part), style=MATH_STYLE))
                 continue
-            self.console.print(
-                Markdown(part, code_theme=MARKDOWN_CODE_THEME, justify="left", hyperlinks=True)
-            )
+            try:
+                self.console.print(
+                    Markdown(part, code_theme=MARKDOWN_CODE_THEME, justify="left", hyperlinks=True)
+                )
+            except Exception as exc:
+                # 单段 Markdown 解析/打印失败时降级纯文本，避免整轮正文被中断
+                logger.debug("Markdown 段渲染失败，降级纯文本：{}", exc)
+                self.console.print(Text(part, style=DIM))
 
     def clear_stream(self) -> None:
         """丢弃尚未渲染的流式缓冲，避免跨轮文本混叠。"""
