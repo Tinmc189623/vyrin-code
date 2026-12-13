@@ -15,7 +15,11 @@ uv 会创建 `.venv`，按 `pyproject.toml` 解析依赖并锁定到 `uv.lock`�
 
 ## 本地运行
 
+不带子命令直接启动即进入 REPL；也可用 `repl` 子命令或模块方式：
+
 ```powershell
+uv run vyrin-code
+# 或
 uv run vyrin-code repl
 # 或
 uv run python -m vyrin_code

@@ -6,6 +6,7 @@
 
 - 流式输出模型回复，解析 OpenAI Chat Completions、Anthropic Messages、Ollama `/api/chat` 与 Piyanxiang Message V1.2 XML 四套协议，提取 token 用量
 - Agent 循环：文本回复 → 工具调用 → 结果回灌，最多可配轮数
+- 内置系统提示约定：范围克制（只改任务所需、不顺手重构或清理无关代码）、复用项目既有模式、根因修复、跑过验证再报完成、失败如实上报；不擅自提交、发包或新建分支
 - 启动自动载入全局指令文档 `~/.vyrin/VYRIN.md`，以及工作目录下的 `AGENTS.md`、`AGENT.md`、`VYRIN.md` 项目指令文档，并入系统上下文
 - 系统提示注入完整现场信息：公历日期、星期、本地时刻、农历干支生肖月日、当前/上一/下一节气及相距天数、操作系统、主机名、Python 运行时与工作目录；农历与节气由 `lunar-python` 天文历计算，缺库时回退内置节气表
 - 分层上下文压缩：工具输出限额折叠、旧结果微压缩（保留首行要点）、轻量裁剪、思考块清理；历史预算扣除输出预留与安全余量，前几步后仍超阈值才自动摘要，摘要可跨轮累积并入，支持 `/compact` 带聚焦指令
@@ -20,9 +21,9 @@
 - tiktoken 上下文计数，超限时自动丢弃最旧历史并保持 tool 消息不悬空
 - 上下文窗口支持 128K / 256K / 512K / 1M / 1.1M / 1.5M / 2M / 3M / 4M 档位标签，按档位换算 token 数驱动压缩与裁剪，也可直接填 token 数
 - Textual 全屏终端界面：可滚动转录区 + 底部状态行（模型 / 目录 / 分支 / 权限模式 / 会话 ID）+ 输入框；审批与右键菜单是独立模态浮层，主界面半透明压暗、不切换整页，菜单出现在右键坐标处；提交会话期间状态行显示转圈指示，模型出字时底部实时显示流式占位预览，整轮结束整块重渲染 Markdown；斜杠命令控制会话；输入框 ↑/↓ 在已提交历史之间翻页，Tab 补全斜杠命令，Ctrl+U 清空输入行；应答文本按 Markdown 解析着色，支持标题、代码块、列表、引用、加粗、行内码；链接输出 OSC8 超链接序列可直接点击，裸地址自动补成链接，代码块内地址保持原样；行内 `$...$` 与块级 `$$...$$` 数学公式经 LaTeX 转 Unicode 后斜体着色展示，代码块内公式不参与解析
-- 会话历史落盘：每次会话分配一个会话 ID，退出时把消息历史写入 `~/.vyrin/sessions.db`（SQLite）；启动不自动载入历史，通过 `/resume` 或转录区右键菜单手动选择最近会话恢复；状态行展示短会话 ID，恢复后重放历史消息；旧版 JSON 会话记录会在首次访问时自动迁移入库
+- 会话历史落盘：每次会话分配一个会话 ID，消息与标题统一存入 `~/.vyrin/sessions.db`（SQLite），不再使用 JSON 文件存储；启动不自动载入历史，通过 `/resume` 或转录区右键菜单手动选择最近会话恢复；状态行展示短会话 ID，恢复后重放历史消息并复用已有标题，不再重新生成
 - 转录区右键菜单：复制最后回复、恢复会话、清空转录区、查看帮助、退出，鼠标右键呼出上下文菜单；点击面板外空白处或按 Esc 取消关闭
-- 终端标题三段式：启动时显示应用名，提交提示词后先填提示词原文，再由模型生成简短标题覆盖；跨平台设置，生成失败不影响主对话
+- 终端窗口标题：非空会话标题显示为「会话标题 - Vyrin Code」，标题为空时只显示应用名；提交提示词后先填提示词原文，再由模型生成简短标题覆盖；标题随会话入库，恢复历史会话时原样复用；跨平台设置，生成失败不影响主对话
 
 ## 安装
 
@@ -106,7 +107,11 @@ mcp:
 
 ## 运行
 
+不带子命令直接启动即进入 REPL；也可显式用 `repl` 子命令：
+
 ```powershell
+uv run vyrin-code
+# 或
 uv run vyrin-code repl
 # 或
 uv run python -m vyrin_code
@@ -120,6 +125,13 @@ uv run python -m vyrin_code
 | `--workdir <路径>` | 覆盖工作目录 |
 | `--provider <名称>` | 覆盖协议提供商：openai / anthropic / ollama / piyanxiang |
 | `--debug` | 开启 DEBUG 日志 |
+
+其他子命令：
+
+| 命令 | 作用 |
+| --- | --- |
+| `version` | 打印版本号 |
+| `config` | 打印当前配置概览（密钥脱敏，不回显明文） |
 
 ### 斜杠命令
 
@@ -144,20 +156,34 @@ uv run python -m vyrin_code
 | --- | --- |
 | `read_file` | 按行号读取文本片段，头部给出大小与总行数；自动识别二进制文件并拒绝，起始越界友好提示 |
 | `read_files` | 批量读取多个文件，去重保序、上限 20 个，并发读取；单文件失败只返回段内错误，不中断其余 |
-| `project_overview` | 遍历项目聚合文件数与行数、按语言归类，收集顶层目录并摘出 README 摘要 |
+| `project_overview` | 一轮汇总项目全貌：顶层目录、按语言聚合的文件数与行数、文件总量，附 README 开头摘要 |
 | `diff_files` | 对比两个文本文件，输出统一格式 diff 与增删行统计；二进制、目录或缺失文件给出提示 |
 | `write_file` | 覆写文件并自动创建父目录；临时文件落盘后原子替换，保留原权限，返回字节数与行数 |
 | `edit_file` | 精确字符串替换，支持全量替换；原子写入，返回替换处数与字节增减；空片段与多匹配未授权时拦截 |
 | `list_directory` | 目录优先排序列出文件与子目录，附文件大小、符号链接标记与条目/总大小汇总 |
+| `file_tree` | 以树形结构列出目录文件与子目录（目录优先、附大小），可限制递归深度；跳过依赖目录、二进制与忽略文件 |
+| `code_stats` | 统计目录内文本文件数量、总行数与字节数，按后缀分组汇总；跳过依赖目录、二进制与超大文件 |
+| `create_directory` | 创建目录（父目录一并创建），目录已存在时不报错 |
+| `move_path` | 移动 / 重命名文件或目录到目标路径，目标父目录自动创建 |
+| `copy_path` | 复制文件或整棵目录树到目标路径，保留文件元数据，目标父目录自动创建 |
+| `delete_path` | 删除文件或目录；目录默认只能删空目录，`recursive=true` 递归删除；高风险操作需权限确认，禁止删除工作目录本身 |
 | `glob_files` | glob 模式递归匹配文件名，跳过依赖目录、二进制与忽略文件，结果限上限 |
 | `search_text` | 正则全文检索，输出 文件:行号:内容，跳过二进制与超大文件，命中行截断展示 |
 | `run_shell` | 执行 Shell 命令，可选 bash / pwsh / cmd 解释器；`background=true` 放后台运行并返回任务 ID，前台带超时与输出截断 |
 | `kill_shell` | 按后台任务 ID 终止仍在运行的命令，已退出任务返回当前状态 |
 | `list_background` | 列出后台任务：ID、解释器、状态、运行时长与输出字节数 |
 | `git_status` | 分支与上游、最近提交、暂存/未暂存/未跟踪改动概览 |
+| `git_log` | 查看最近提交历史，按时间倒序列出短哈希、作者、日期与信息首行 |
+| `git_branch` | 列出本地分支，当前分支用 `*` 标记，并给出远程分支名 |
+| `http_fetch` | 经 HTTPX 发起 GET 抓取网页或接口文本，返回状态码与截断正文；只做读取，不提交表单、不向外部写入 |
+| `env_info` | 汇总当前会话环境：工作目录、操作系统、Python 版本、主机名、协议提供商与模型；不读取或打印敏感环境变量值 |
 | `list_skills` | 列出可用技能的名称、简介、来源、路径与正文规模 |
 | `read_skill` | 按名称读取技能正文步骤，校验文件存在与空正文 |
 | `create_skill` | 校验名称与重名后按模板创建技能目录与 `SKILL.md`，返回路径 |
+| `list_memory` | 列出当前工作目录对应项目的全部记忆条目，返回名称、更新时间与正文规模 |
+| `read_memory` | 按名称读取一条项目记忆的正文内容 |
+| `write_memory` | 写入或覆盖一条项目记忆；同名条目替换，用于记录本项目偏好、约定与累积要点 |
+| `delete_memory` | 按名称删除一条项目记忆 |
 | `<server>__read_resource` | 读取该 MCP server 暴露的资源（传 URI） |
 | `<server>__get_prompt` | 调用该 MCP server 的提示模板（传名称与参数） |
 
@@ -165,28 +191,36 @@ uv run python -m vyrin_code
 
 ```
 vyrin_code/
-├── cli.py              # typer 入口与 REPL 循环
+├── __init__.py         # 版本号与包导出
+├── __main__.py         # python -m 入口
+├── cli.py              # typer 入口、repl / version / config 子命令与默认 REPL
 ├── config.py           # pydantic-settings 配置
 ├── exceptions.py       # 异常层级
 ├── context.py          # 全局与项目指令文档加载
-├── llm/client.py       # HTTPX 异步流式客户端
-├── llm/types.py        # 跨协议共享的调用与结果结构
-├── llm/piyanxiang.py   # Piyanxiang Message V1.2 XML 报文构造与解析
-├── llm/transport/      # 多通道传输：http/sse/websocket/grpc/webrtc 与分片聚合
-├── agent/loop.py       # Agent 主循环与消息历史
-├── agent/compact.py    # 分层上下文压缩管线
-├── agent/permissions.py # 工具调用权限决策层
 ├── session_store.py    # 会话 ID 分配、SQLite 历史落盘 / 恢复
-├── skills/             # 技能发现、读取与创建
-├── memory/             # 项目记忆条目存储、加载与读写
-├── mcp/                # MCP 连接、发现与桥接调用
+├── llm/
+│   ├── client.py       # HTTPX 异步流式客户端
+│   ├── types.py       # 跨协议共享的调用与结果结构
+│   ├── piyanxiang.py   # Piyanxiang Message V1.2 XML 报文构造与解析
+│   └── transport/      # 多通道传输：http/sse/websocket/grpc/webrtc 与分片聚合
+├── agent/
+│   ├── loop.py         # Agent 主循环与消息历史
+│   ├── compact.py      # 分层上下文压缩管线
+│   ├── permissions.py  # 工具调用权限决策层
+│   └── tool_parse.py  # 内联伪 XML 工具调用标签解析
+├── skills/             # 技能发现、读取与创建（manager.py）
+├── memory/             # 项目记忆条目存储、加载与读写（manager.py）
+├── mcp/                # MCP 连接、发现与桥接调用（connection / rpc / stdio / http / tool）
 ├── tools/              # 工具基类、注册表与内置工具
 ├── ui/
 │   ├── app.py          # Textual 应用装配、repl 主循环与 UI 门面
 │   ├── theme.py        # 配色 token 与全局样式表
 │   ├── widgets.py      # 转录区 / 状态行 / 审批弹窗
 │   └── renderer.py     # Markdown 公式转换、链接化等复用纯函数
-└── utils/tokenize.py   # token 计数与历史截断
+└── utils/
+    ├── calendar.py     # 公历、农历与节气计算
+    ├── logging.py     # 日志初始化
+    └── tokenize.py    # token 计数与历史截断
 ```
 
 ## 扩展新工具
@@ -197,7 +231,7 @@ vyrin_code/
 
 ## 依赖一览
 
-httpx[http2]、orjson、rich、prompt-toolkit、textual、typer、pydantic、pydantic-settings、python-dotenv、aiofiles、GitPython、tenacity、loguru、platformdirs、tiktoken、pathspec、packaging、pyyaml。
+httpx[http2]、orjson、rich、prompt-toolkit、textual、typer、pydantic、pydantic-settings、python-dotenv、aiofiles、GitPython、tenacity、loguru、platformdirs、tiktoken、pathspec、packaging、pyyaml、pylatexenc（LaTeX 公式转 Unicode）、lunar-python（农历与节气）。
 
 可选 extras（按通道按需安装）：
 

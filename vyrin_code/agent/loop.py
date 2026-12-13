@@ -100,11 +100,14 @@ class AgentSession:
         ]
         # 标题只基于会话首条提示词生成一次，后续追加消息不再刷新窗口标题。
         self._title_done: bool = False
+        # 当前会话标题，持久化到数据库；恢复历史会话时回填复用。
+        self._title: str = ""
 
     def clear(self) -> None:
         """清空历史，只保留系统提示词。"""
         self.messages = [self.messages[0]]
         self._title_done = False
+        self._title = ""
         logger.debug("会话历史已清空")
 
     async def submit(self, user_text: str) -> None:
@@ -246,6 +249,15 @@ class AgentSession:
             logger.warning("会话标题生成失败：{}", exc)
             return
         title = self._clean_title(result.content)
+        if title:
+            self._title = title
+            self.ui.set_window_title(title)
+
+    def restore_title(self, title: str) -> None:
+        """恢复历史会话时回填已存标题：复用原标题，不再向模型重新生成。"""
+        title = self._clean_title(title)
+        self._title = title
+        self._title_done = True
         if title:
             self.ui.set_window_title(title)
 

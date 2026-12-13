@@ -1,3 +1,3 @@
 """Vyrin Code：终端 Agentic 编码助手。"""
 
-__version__ = "0.1.3"
+__version__ = "0.2.0"

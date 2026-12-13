@@ -1,8 +1,7 @@
-"""会话历史持久化：SQLite 存储会话消息。
+"""会话历史持久化：纯 SQLite 存储会话消息与标题。
 
-每条会话在 sessions 表占一行，消息序列化为 JSON 存到 messages 列；旧版一文件一会话的
-JSON 记录在首次访问时一次性迁移入库。Markdown 导出仍写文件到会话目录，不进数据库。
-存储只服务于本地续聊，不向外发送。
+每条会话在 sessions 表占一行，消息序列化为 JSON 文本存到 messages 列；标题存到 title 列。
+Markdown 导出另写文件到会话目录，不进数据库。存储只服务于本地续聊，不向外发送。
 """
 
 from __future__ import annotations
@@ -17,16 +16,22 @@ import orjson
 
 from .config import AppConfig
 
-# 会话表结构：session_id 作主键，messages 存 orjson 序列化后的消息数组
+# 会话表结构：session_id 作主键，messages 存 orjson 序列化后的消息数组，title 存会话标题
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
     saved_at TEXT NOT NULL,
     model TEXT NOT NULL DEFAULT '',
     workdir TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
     messages TEXT NOT NULL DEFAULT '[]'
 )
 """
+
+# 建表后需要补齐的列：兼容旧库结构，缺列时 ALTER 追加
+_EXPECTED_COLUMNS = {
+    "title": "ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+}
 
 
 def new_session_id() -> str:
@@ -48,48 +53,25 @@ def _db_path(config: AppConfig) -> Path:
 
 
 def _connect(config: AppConfig) -> sqlite3.Connection:
-    """打开数据库连接并建表；行工厂按列名取值。"""
+    """打开数据库连接、建表并补齐缺列；行工厂按列名取值。"""
     conn = sqlite3.connect(_db_path(config))
     conn.row_factory = sqlite3.Row
     conn.execute(_SCHEMA)
+    _ensure_columns(conn)
     return conn
 
 
-def _migrate_legacy_json(config: AppConfig, conn: sqlite3.Connection) -> None:
-    """把旧版会话目录下的 JSON 文件一次性导入数据库；已存在的会话不覆盖。"""
-    legacy_dir = config.sessions_dir
-    if not legacy_dir.exists():
-        return
-    for path in legacy_dir.glob("*.json"):
-        try:
-            data = orjson.loads(path.read_bytes())
-        except orjson.JSONDecodeError:
-            continue
-        if not isinstance(data, dict):
-            continue
-        sid = str(data.get("session_id") or _safe_stem(path.stem))
-        exists = conn.execute(
-            "SELECT 1 FROM sessions WHERE session_id = ?", (sid,)
-        ).fetchone()
-        if exists:
-            continue
-        messages = orjson.dumps(data.get("messages") or []).decode("utf-8")
-        saved_at = str(data.get("saved_at") or datetime.now().isoformat(timespec="seconds"))
-        conn.execute(
-            """
-            INSERT INTO sessions (session_id, saved_at, model, workdir, messages)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (sid, saved_at, str(data.get("model") or ""), str(data.get("workdir") or ""), messages),
-        )
-    conn.commit()
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """对照期望列名补齐旧库缺失的列，避免旧库结构读不到新字段。"""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    for column, ddl in _EXPECTED_COLUMNS.items():
+        if column not in existing:
+            conn.execute(ddl)
 
 
 def _open(config: AppConfig) -> sqlite3.Connection:
-    """打开连接、建表并完成旧 JSON 迁移，返回连接。"""
-    conn = _connect(config)
-    _migrate_legacy_json(config, conn)
-    return conn
+    """打开连接并建表补列，返回连接。"""
+    return _connect(config)
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -103,6 +85,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "saved_at": row["saved_at"],
         "model": row["model"] or "",
         "workdir": row["workdir"] or "",
+        "title": row["title"] or "",
         "messages": messages,
     }
 
@@ -151,23 +134,25 @@ def save_session(
     messages: list[dict[str, Any]],
     model: str = "",
     workdir: str | Path = "",
+    title: str = "",
 ) -> None:
-    """把当前会话消息 upsert 进数据库；目录不可写时抛出异常由上层记录。"""
+    """把当前会话消息与标题 upsert 进数据库；目录不可写时抛出异常由上层记录。"""
     payload = orjson.dumps(messages).decode("utf-8")
     saved_at = datetime.now().isoformat(timespec="seconds")
     conn = _open(config)
     try:
         conn.execute(
             """
-            INSERT INTO sessions (session_id, saved_at, model, workdir, messages)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO sessions (session_id, saved_at, model, workdir, title, messages)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(session_id) DO UPDATE SET
                 saved_at = excluded.saved_at,
                 model = excluded.model,
                 workdir = excluded.workdir,
+                title = excluded.title,
                 messages = excluded.messages
             """,
-            (session_id, saved_at, model, str(workdir), payload),
+            (session_id, saved_at, model, str(workdir), title, payload),
         )
         conn.commit()
     finally:

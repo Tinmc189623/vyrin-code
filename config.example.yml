@@ -32,6 +32,9 @@ generation:
   # Agent 循环最大轮数（防止工具调用死循环）
   max_rounds: 20
 
+  # 单次请求最多尝试次数（含首次），仅对网络抖动与 5xx 重试
+  retries: 3
+
   # HTTP 超时（秒）
   timeout: 120
 

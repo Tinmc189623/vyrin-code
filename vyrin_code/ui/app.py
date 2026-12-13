@@ -70,12 +70,27 @@ SLASH_COMMANDS = [
 ]
 
 
-def _set_window_title(title: str, max_len: int = 12) -> None:
-    """设置终端窗口标题（OSC 序列），旧版 Windows 控制台用 API 兜底。"""
-    safe = "".join(ch for ch in title if ch.isprintable()).strip()
+# 应用名：窗口标题的固定后缀，会话标题为空时单独作为标题显示
+APP_NAME = "Vyrin Code"
+
+
+def _compose_title(session_title: str, max_len: int) -> str:
+    """把会话标题拼成最终窗口标题：非空为「会话标题 - 应用名」，空则只留应用名。
+
+    截断只作用于会话标题部分，应用名后缀不被截断。
+    """
+    clean = "".join(ch for ch in session_title if ch.isprintable()).strip()
+    if not clean:
+        return APP_NAME
+    clean = clean[:max_len]
+    return f"{clean} - {APP_NAME}"
+
+
+def _set_window_title(final_title: str) -> None:
+    """写入最终终端窗口标题（OSC 序列），旧版 Windows 控制台用 API 兜底。"""
+    safe = "".join(ch for ch in final_title if ch.isprintable()).strip()
     if not safe:
         return
-    safe = safe[:max_len]
     sys.stdout.write(f"\x1b]0;{safe}\x07")
     sys.stdout.flush()
     if sys.platform == "win32":
@@ -122,6 +137,7 @@ class TextualUI:
         """持有应用引用，后续组件查询都走 app；附带流式文本缓冲。"""
         self._app = app
         self._stream_buffer = ""
+        _set_window_title(APP_NAME)
 
     # ---- 对话写入 ----
     def _transcript(self) -> TranscriptLog:
@@ -240,8 +256,8 @@ class TextualUI:
         self._transcript().write_error(text)
 
     def set_window_title(self, title: str, max_len: int = 12) -> None:
-        """刷新终端窗口标题。"""
-        _set_window_title(title, max_len)
+        """刷新终端窗口标题：会话标题拼上应用名后缀。"""
+        _set_window_title(_compose_title(title, max_len))
 
     # ---- 清单类命令（先写入转录区，后续打磨排版）----
     def show_help(self) -> None:
@@ -407,6 +423,7 @@ class VyrinApp(App[None]):
         history = [m for m in data.get("messages", []) if m.get("role") != "system"]
         system = self._session.messages[0] if self._session.messages else {"role": "system", "content": ""}
         self._session.messages = [system, *history]
+        self._session.restore_title(data.get("title", ""))
         self._session_id = data.get("session_id") or session_id
         self._refresh_status()
         if self._ui:
@@ -441,6 +458,7 @@ class VyrinApp(App[None]):
                         self._session.messages,
                         self.config.protocol.model,
                         self.config.session.workdir,
+                        title=self._session._title,
                     )
                 except Exception as exc:  # 保存失败不阻断开新会话
                     logger.warning("切换会话前历史保存失败：{}", exc)
@@ -748,6 +766,7 @@ class VyrinApp(App[None]):
                     self._session.messages,
                     self.config.protocol.model,
                     self.config.session.workdir,
+                    title=self._session._title,
                 )
             except Exception as exc:  # 保存失败不阻断退出
                 logger.warning("会话历史保存失败：{}", exc)
